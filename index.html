@@ -4,6 +4,9 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>Kalyani Embroidery Bill System</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:wght@600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet" />
 <script src="https://cdn.tailwindcss.com"></script>
 <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
 <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -34,6 +37,565 @@
 
 @media (prefers-reduced-motion: reduce) {
   .notification-pop-in, .notification-badge-pulse, .app-dialog-enter { animation: none; }
+}
+
+/* ============================================================
+   AUTH SCREENS (login + forgot password) — embroidery theme
+   ============================================================ */
+:root {
+  --auth-maroon: #7a1f3d;
+  --auth-gold: #c9a24a;
+  --auth-ivory: #fdf8f0;
+  --auth-ink: #2b1d14;
+}
+
+.auth-bg {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  font-family: 'Hind Siliguri', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background:
+    radial-gradient(60% 50% at 12% 8%, rgba(201, 162, 74, 0.22), transparent 70%),
+    radial-gradient(55% 55% at 92% 95%, rgba(168, 50, 63, 0.45), transparent 70%),
+    linear-gradient(165deg, #2a0f1c 0%, #3b1426 48%, #170a12 100%);
+}
+
+/* subtle paisley / flower motif pattern across the background */
+.auth-bg::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  opacity: 0.09;
+  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='90' height='90' viewBox='0 0 90 90'><g fill='none' stroke='%23c9a24a' stroke-width='1.1'><path d='M45 14c9 0 15 7 15 15s-6 15-15 15-15-7-15-15 6-15 15-15z'/><circle cx='45' cy='29' r='3'/><path d='M14 80c5-7 12-9 18-4M58 76c6 5 13 3 18-4'/><circle cx='8' cy='8' r='2'/><circle cx='82' cy='82' r='2'/></g></svg>");
+  background-size: 90px 90px;
+}
+
+.auth-bg > * {
+  position: relative;
+  z-index: 1;
+}
+
+/* ivory fabric card with woven texture and dashed "stitch" border */
+.auth-card {
+  position: relative;
+  border-radius: 28px;
+  background-color: var(--auth-ivory);
+  background-image:
+    repeating-linear-gradient(0deg, rgba(122, 31, 61, 0.035) 0 1px, transparent 1px 4px),
+    repeating-linear-gradient(90deg, rgba(122, 31, 61, 0.035) 0 1px, transparent 1px 4px);
+  box-shadow: 0 40px 90px -30px rgba(0, 0, 0, 0.7), 0 0 0 1px rgba(201, 162, 74, 0.35);
+}
+
+.auth-card::before {
+  content: "";
+  position: absolute;
+  inset: 11px;
+  border-radius: 19px;
+  pointer-events: none;
+  border: 1.5px dashed rgba(201, 162, 74, 0.75);
+}
+
+.auth-rise {
+  animation: auth-rise 0.75s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+@keyframes auth-rise {
+  from { opacity: 0; transform: translateY(18px) scale(0.985); }
+  to { opacity: 1; transform: none; }
+}
+
+/* medallion with an embroidery-hoop ring that slowly turns */
+.auth-medallion {
+  position: relative;
+  width: 74px;
+  height: 74px;
+  border-radius: 9999px;
+  display: grid;
+  place-items: center;
+  color: #fdf3dc;
+  background: radial-gradient(circle at 32% 28%, #b5414f, #7a1f3d 58%, #4a1226);
+  box-shadow:
+    0 0 0 4px var(--auth-ivory),
+    0 0 0 5px rgba(201, 162, 74, 0.55),
+    0 16px 30px -12px rgba(122, 31, 61, 0.8);
+  animation: auth-float 6s ease-in-out infinite;
+}
+
+.auth-medallion::after {
+  content: "";
+  position: absolute;
+  inset: -11px;
+  border-radius: 9999px;
+  border: 1.5px dashed rgba(201, 162, 74, 0.85);
+  animation: auth-spin 28s linear infinite;
+}
+
+@keyframes auth-spin { to { transform: rotate(360deg); } }
+@keyframes auth-float {
+  0%, 100% { transform: translateY(0); }
+  50% { transform: translateY(-4px); }
+}
+
+.auth-eyebrow {
+  margin-top: 1.1rem;
+  font-size: 0.9rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: #a8323f;
+}
+
+.auth-title {
+  margin-top: 0.15rem;
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 2.25rem;
+  font-weight: 700;
+  line-height: 1.1;
+  color: var(--auth-ink);
+}
+
+.auth-kicker {
+  margin-top: 0.6rem;
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.3em;
+  text-transform: uppercase;
+  color: var(--auth-maroon);
+}
+
+.auth-desc {
+  margin-top: 0.5rem;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: #7a6553;
+}
+
+/* needle-and-thread line that draws itself under the header */
+.auth-thread {
+  display: block;
+  width: 100%;
+  height: 22px;
+  margin: 1.25rem 0 1.5rem;
+  overflow: visible;
+}
+
+.auth-thread path {
+  fill: none;
+  stroke: var(--auth-maroon);
+  stroke-width: 1.4;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: auth-thread-draw 1.5s cubic-bezier(0.45, 0, 0.2, 1) 0.3s forwards;
+}
+
+@keyframes auth-thread-draw { to { stroke-dashoffset: 0; } }
+
+.auth-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: #6b4f3a;
+}
+
+.auth-link {
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--auth-maroon);
+}
+
+.auth-link:hover { text-decoration: underline; }
+
+.auth-field { position: relative; }
+
+.auth-field-icon {
+  position: absolute;
+  left: 0.9rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: flex;
+  color: #a8323f;
+  pointer-events: none;
+}
+
+.auth-input {
+  width: 100%;
+  padding: 0.78rem 2.8rem 0.78rem 2.75rem;
+  border-radius: 14px;
+  border: 1.5px solid #e4d5bf;
+  background: #fff;
+  color: var(--auth-ink);
+  font-size: 0.95rem;
+  outline: none;
+  transition: border-color 0.2s, box-shadow 0.2s, background-color 0.2s;
+}
+
+.auth-input::placeholder { color: #b8a78f; }
+.auth-input:hover { border-color: #d4b98f; }
+
+.auth-input:focus {
+  border-color: var(--auth-maroon);
+  background: #fffdf9;
+  box-shadow: 0 0 0 4px rgba(122, 31, 61, 0.12);
+}
+
+.auth-otp {
+  letter-spacing: 0.35em;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-weight: 600;
+}
+
+.auth-eye {
+  position: absolute;
+  right: 0.45rem;
+  top: 50%;
+  transform: translateY(-50%);
+  display: grid;
+  place-items: center;
+  width: 2.2rem;
+  height: 2.2rem;
+  border-radius: 10px;
+  color: #8a6e55;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.auth-eye:hover {
+  background: rgba(122, 31, 61, 0.08);
+  color: var(--auth-maroon);
+}
+
+.auth-eye:focus-visible {
+  outline: 2px solid var(--auth-gold);
+  outline-offset: 1px;
+}
+
+.auth-btn {
+  position: relative;
+  overflow: hidden;
+  width: 100%;
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+  color: #fff;
+  font-weight: 700;
+  font-size: 0.95rem;
+  letter-spacing: 0.03em;
+  background: linear-gradient(135deg, #6a1734 0%, #9b2c3f 55%, #b8893a 120%);
+  box-shadow: 0 14px 28px -12px rgba(122, 31, 61, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  transition: transform 0.15s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+
+.auth-btn::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: -60%;
+  width: 40%;
+  height: 100%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: skewX(-18deg);
+  transition: left 0.7s ease;
+}
+
+.auth-btn:hover:not(:disabled) {
+  transform: translateY(-1px);
+  box-shadow: 0 18px 34px -12px rgba(122, 31, 61, 1), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+}
+
+.auth-btn:hover:not(:disabled)::after { left: 120%; }
+.auth-btn:active:not(:disabled) { transform: translateY(0) scale(0.99); }
+.auth-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.auth-btn:focus-visible { outline: 3px solid rgba(201, 162, 74, 0.6); outline-offset: 3px; }
+
+.auth-alert {
+  border-radius: 12px;
+  border: 1px solid;
+  padding: 0.7rem 0.9rem;
+  font-size: 0.875rem;
+  line-height: 1.45;
+}
+
+.auth-alert-error { background: #fff1f2; border-color: #fecdd3; color: #9f1239; }
+.auth-alert-success { background: #f0fdf4; border-color: #bbf7d0; color: #166534; }
+
+.auth-accounts {
+  margin-top: 1.75rem;
+  padding: 0.9rem 1rem;
+  border-radius: 16px;
+  border: 1px dashed rgba(201, 162, 74, 0.7);
+  background: rgba(122, 31, 61, 0.035);
+  text-align: center;
+}
+
+.auth-accounts-title {
+  margin-bottom: 0.6rem;
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #8a6e55;
+}
+
+.auth-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  padding: 0.3rem 0.75rem;
+  border-radius: 9999px;
+  background: #fff;
+  border: 1px solid #e4d5bf;
+  font-size: 0.8rem;
+  color: #6b4f3a;
+}
+
+.auth-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: #6b4f3a;
+}
+
+.auth-back:hover {
+  color: var(--auth-maroon);
+  text-decoration: underline;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .auth-rise,
+  .auth-medallion,
+  .auth-medallion::after { animation: none !important; }
+  .auth-thread path { animation: none !important; stroke-dashoffset: 0; }
+  .auth-btn::after { transition: none; }
+}
+/* ============================================================
+   DASHBOARD — embroidery ledger theme (same family as login)
+   ============================================================ */
+.dash-root {
+  --d-maroon: #7a1f3d;
+  --d-maroon-hi: #9b2c3f;
+  --d-gold: #c9a24a;
+  --d-surface: #fffdf8;
+  --d-input: #ffffff;
+  --d-ink: #2b1d14;
+  --d-muted: #7a6553;
+  --d-line: #e4d5bf;
+  --d-link: #8a5a14;
+  --d-pattern: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='120' height='120' viewBox='0 0 120 120'><g fill='none' stroke='%23c9a24a' stroke-opacity='0.18' stroke-width='1'><path d='M60 18c12 0 20 9 20 20s-8 20-20 20-20-9-20-20 8-20 20-20z'/><circle cx='60' cy='38' r='3.5'/><path d='M18 104c7-9 16-11 24-5M78 99c8 6 17 4 24-5'/><path d='M104 14l4 4-4 4-4-4z'/></g></svg>");
+  color: var(--d-ink);
+  font-family: 'Hind Siliguri', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  background:
+    var(--d-pattern) 0 0 / 120px 120px,
+    radial-gradient(60% 45% at 0% 0%, rgba(201, 162, 74, 0.2), transparent 70%),
+    radial-gradient(50% 50% at 100% 100%, rgba(122, 31, 61, 0.12), transparent 70%),
+    linear-gradient(170deg, #f7f0e4 0%, #efe3cf 100%);
+}
+
+.dash-root.is-dark {
+  --d-surface: #26121f;
+  --d-input: #1d0c17;
+  --d-ink: #f6ead7;
+  --d-muted: #bba58f;
+  --d-line: rgba(201, 162, 74, 0.26);
+  --d-link: #e3bd73;
+  background:
+    var(--d-pattern) 0 0 / 120px 120px,
+    radial-gradient(60% 45% at 0% 0%, rgba(201, 162, 74, 0.14), transparent 70%),
+    radial-gradient(50% 50% at 100% 100%, rgba(155, 44, 63, 0.35), transparent 70%),
+    linear-gradient(170deg, #2a0f1c 0%, #170a12 100%);
+}
+
+/* header: ivory/dark surface with a dashed gold stitch line underneath */
+.dash-root .dash-header {
+  position: relative;
+  background: var(--d-surface);
+  border-bottom: 1px solid var(--d-line);
+  box-shadow: 0 18px 40px -28px rgba(20, 6, 12, 0.6);
+}
+
+.dash-root .dash-header::after {
+  content: "";
+  position: absolute;
+  left: 14px;
+  right: 14px;
+  bottom: 5px;
+  border-bottom: 1.5px dashed rgba(201, 162, 74, 0.6);
+  pointer-events: none;
+}
+
+.dash-root .dash-title {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 2.1rem;
+  font-weight: 700;
+  line-height: 1.05;
+  letter-spacing: 0.01em;
+  color: var(--d-ink);
+}
+
+@media (max-width: 639px) {
+  .dash-root .dash-title { font-size: 1.7rem; }
+}
+
+/* buttons */
+.dash-root .dash-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  padding: 0.6rem 1.15rem;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  color: #fff8ec;
+  font-size: 0.875rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: 0 12px 24px -14px rgba(20, 6, 12, 0.9), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: transform 0.15s ease, filter 0.2s ease;
+}
+
+.dash-root .dash-btn:hover { transform: translateY(-1px); filter: brightness(1.08); }
+.dash-root .dash-btn:active { transform: translateY(0) scale(0.98); }
+
+.dash-root .dash-btn-primary { background: linear-gradient(135deg, #6a1734 0%, #9b2c3f 60%, #b8893a 135%); }
+.dash-root .dash-btn-gold { background: linear-gradient(135deg, #9a7024 0%, #c9a24a 100%); color: #2b1721; }
+.dash-root .dash-btn-danger { background: linear-gradient(135deg, #4a0f1d 0%, #7a1f2e 100%); }
+
+.dash-root .dash-btn-ghost {
+  background: var(--d-surface);
+  color: var(--d-ink);
+  border-color: rgba(201, 162, 74, 0.7);
+  box-shadow: none;
+}
+
+/* cards and stitched panels */
+.dash-root .dash-card {
+  position: relative;
+  background: var(--d-surface);
+  border: 1px solid var(--d-line);
+  border-radius: 18px;
+  color: var(--d-ink);
+  box-shadow: 0 22px 44px -32px rgba(20, 6, 12, 0.55);
+}
+
+.dash-root .dash-panel::before,
+.dash-root .dash-card.text-center::before {
+  content: "";
+  position: absolute;
+  inset: 7px;
+  border-radius: 12px;
+  border: 1.2px dashed rgba(201, 162, 74, 0.5);
+  pointer-events: none;
+}
+
+.dash-root .dash-card h2 {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.6rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.dash-root .dash-card p.text-xl {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 2.2rem;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+/* bills table */
+.dash-root .dash-table thead {
+  background: linear-gradient(90deg, #5a1528 0%, #7a1f3d 55%, #8f3a2a 100%);
+  color: #fdf3dc;
+}
+
+.dash-root .dash-table thead th {
+  color: #fdf3dc;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  border-bottom: 1px solid rgba(201, 162, 74, 0.5);
+}
+
+.dash-root .dash-table tbody tr {
+  transition: background-color 0.2s ease;
+}
+
+.dash-root .dash-table tbody tr:hover {
+  background: rgba(201, 162, 74, 0.09);
+}
+
+.dash-root .dash-table tbody td {
+  color: var(--d-ink);
+}
+
+.dash-root .dash-table tbody td:first-child button {
+  color: var(--d-link);
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.dash-root .dash-table tbody td:last-child button {
+  border: 1px solid rgba(201, 162, 74, 0.55);
+  border-radius: 10px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: #fdf3dc;
+  background: linear-gradient(135deg, #6a1734 0%, #9b2c3f 100%);
+  box-shadow: 0 6px 14px -8px rgba(122, 31, 61, 0.9);
+  transition: transform 0.15s ease, filter 0.2s ease;
+}
+
+.dash-root .dash-table tbody td:last-child button:hover {
+  transform: translateY(-1px);
+  filter: brightness(1.12);
+}
+
+.dash-root .dash-table tbody td:last-child button:first-child {
+  background: linear-gradient(135deg, #9a7024 0%, #d6b06a 100%);
+  color: #2b1721;
+  font-size: 0.95rem;
+  font-weight: 700;
+  padding: 0.5rem 1.1rem;
+}
+
+/* inputs inside the dashboard follow the theme */
+.dash-root input:not([type="checkbox"]):not([type="file"]),
+.dash-root select {
+  background-color: var(--d-input);
+  border-color: var(--d-line);
+  color: var(--d-ink);
+  border-radius: 10px;
+}
+
+.dash-root input:not([type="checkbox"]):not([type="file"])::placeholder {
+  color: var(--d-muted);
+  opacity: 0.75;
+}
+
+.dash-root input:not([type="checkbox"]):not([type="file"]):focus,
+.dash-root select:focus {
+  border-color: var(--d-maroon-hi);
+  box-shadow: 0 0 0 3px rgba(155, 44, 63, 0.2);
+  outline: none;
+}
+
+.dash-root .dash-search input:not([type="checkbox"]):not([type="file"]) {
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+
+/* dialogs keep their Tailwind colours in dark mode, so align them with the theme */
+.dash-root.is-dark .bg-gray-800 { background-color: var(--d-surface); }
+.dash-root.is-dark .border-gray-700 { border-color: var(--d-line); }
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-root .dash-btn,
+  .dash-root .dash-table tbody td:last-child button,
+  .dash-root .dash-table tbody tr { transition: none; }
 }
 </style>
 </head>
@@ -115,8 +677,18 @@ const parseDeliveryDateInput = (value) => {
 function DisclaimerFooter({ theme }) {
   const [showDisclaimer, setShowDisclaimer] = useState(false);
 
-  const bgClass = theme === 'dark' ? 'bg-gray-800 border-gray-700 text-gray-300' : 'bg-gray-50 border-gray-200 text-gray-700';
-  const linkClass = theme === 'dark' ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700';
+  const isAuth = theme === 'auth';
+  const isDark = theme === 'dark';
+
+  const bgClass = isAuth
+    ? 'bg-black/25 border-white/10 text-white/75'
+    : isDark ? 'bg-gray-800 border-gray-700 text-gray-300' : 'bg-gray-50 border-gray-200 text-gray-700';
+  const linkClass = isAuth
+    ? 'text-amber-300 hover:text-amber-200'
+    : isDark ? 'text-blue-400 hover:text-blue-300' : 'text-blue-600 hover:text-blue-700';
+  const panelClass = isAuth
+    ? 'bg-white/5 border-white/10 text-white/85'
+    : isDark ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300';
 
   return (
     <>
@@ -130,11 +702,6 @@ function DisclaimerFooter({ theme }) {
             santanughorai699@gmail.com
           </a>
         </p>
-        <p className="mb-3">
-          <a href={`${apiBase}/api/health`} target="_blank" rel="noopener noreferrer" className={linkClass}>
-            Backend status
-          </a>
-        </p>
         <button
           onClick={() => setShowDisclaimer(!showDisclaimer)}
           className={`text-opacity-60 hover:text-opacity-100 transition-all ${linkClass} underline`}
@@ -143,7 +710,7 @@ function DisclaimerFooter({ theme }) {
         </button>
 
         {showDisclaimer && (
-          <div className={`mt-4 p-4 rounded-lg ${theme === 'dark' ? 'bg-gray-700 border-gray-600' : 'bg-white border-gray-300'} border text-left text-xs leading-relaxed`}>
+          <div className={`mt-4 p-4 rounded-lg ${panelClass} border text-left text-xs leading-relaxed`}>
             <h4 className="font-bold mb-2">⚠️ Disclaimer & Legal Notice</h4>
             <ul className="space-y-2 text-opacity-75">
               <li><strong>Property Rights:</strong> This Bill Management System is the private and confidential property of Kalyani Embroidery. All rights reserved.</li>
@@ -204,6 +771,137 @@ function TextEntryDialog({ theme, title, label, initialValue = '', password = fa
         </div>
       </form>
     </div>
+  );
+}
+
+
+/* ---------- Auth UI kit (login + forgot password) ---------- */
+
+const svgBase = {
+  width: 18,
+  height: 18,
+  viewBox: '0 0 24 24',
+  fill: 'none',
+  stroke: 'currentColor',
+  strokeWidth: 1.8,
+  strokeLinecap: 'round',
+  strokeLinejoin: 'round',
+  'aria-hidden': 'true',
+};
+
+const UserIcon = () => (
+  <svg {...svgBase}>
+    <circle cx="12" cy="8" r="4" />
+    <path d="M4 21c0-4 3.6-7 8-7s8 3 8 7" />
+  </svg>
+);
+
+const LockIcon = () => (
+  <svg {...svgBase}>
+    <rect x="5" y="11" width="14" height="10" rx="2" />
+    <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+  </svg>
+);
+
+const KeyIcon = () => (
+  <svg {...svgBase}>
+    <circle cx="8" cy="15" r="4" />
+    <path d="M11 12l9-9M17 6l3 3M14 9l2 2" />
+  </svg>
+);
+
+const PhoneIcon = () => (
+  <svg {...svgBase}>
+    <rect x="6" y="2" width="12" height="20" rx="2.5" />
+    <path d="M11 18h2" />
+  </svg>
+);
+
+const EyeIcon = () => (
+  <svg {...svgBase}>
+    <path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z" />
+    <circle cx="12" cy="12" r="3" />
+  </svg>
+);
+
+const EyeOffIcon = () => (
+  <svg {...svgBase}>
+    <path d="M3 3l18 18" />
+    <path d="M10.6 5.1A9.7 9.7 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.1 4M6.6 6.6C3.7 8.6 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6" />
+    <path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" />
+  </svg>
+);
+
+const CheckIcon = () => (
+  <svg {...svgBase}>
+    <path d="M20 6L9 17l-5-5" />
+  </svg>
+);
+
+const ArrowLeftIcon = () => (
+  <svg {...svgBase} width={16} height={16}>
+    <path d="M19 12H5M12 19l-7-7 7-7" />
+  </svg>
+);
+
+const NeedleIcon = () => (
+  <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+    <path d="M4 20L15.2 8.8" />
+    <circle cx="17.3" cy="6.7" r="2.3" />
+    <path d="M17.3 9c1 3 4 4 3.5 11" />
+  </svg>
+);
+
+function AuthThread() {
+  return (
+    <svg className="auth-thread" viewBox="0 0 320 24" preserveAspectRatio="none" aria-hidden="true">
+      <path pathLength="1" d="M4 12 C 60 2, 100 22, 160 12 S 260 2, 316 12" />
+    </svg>
+  );
+}
+
+function AuthLayout({ eyebrow, title, kicker, description, icon, children }) {
+  return (
+    <div className="auth-bg flex min-h-screen w-full flex-col">
+      <main className="flex flex-1 items-center justify-center px-4 py-10">
+        <div className="auth-card auth-rise w-full max-w-md px-6 py-9 sm:px-10 sm:py-10">
+          <div className="text-center">
+            <div className="auth-medallion mx-auto">{icon}</div>
+            {eyebrow && <p className="auth-eyebrow">{eyebrow}</p>}
+            <h1 className="auth-title">{title}</h1>
+            {kicker && <p className="auth-kicker">{kicker}</p>}
+            {description && <p className="auth-desc">{description}</p>}
+            <AuthThread />
+          </div>
+          {children}
+        </div>
+      </main>
+      <DisclaimerFooter theme="auth" />
+    </div>
+  );
+}
+
+function AuthField({ id, label, icon, action, children }) {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <label htmlFor={id} className="auth-label">{label}</label>
+        {action}
+      </div>
+      <div className="auth-field">
+        <span className="auth-field-icon">{icon}</span>
+        {children}
+      </div>
+    </div>
+  );
+}
+
+function PasswordToggle({ shown, onToggle }) {
+  const label = shown ? 'Hide password' : 'Show password';
+  return (
+    <button type="button" onClick={onToggle} aria-label={label} title={label} className="auth-eye">
+      {shown ? <EyeOffIcon /> : <EyeIcon />}
+    </button>
   );
 }
 
@@ -289,101 +987,103 @@ function ForgotPasswordScreen({ onBack }) {
     }
   };
 
+  const stepDescription = {
+    request: 'Enter your User ID to receive an OTP on your registered mobile number',
+    reset: 'Enter the 6-digit OTP and set a new password',
+    done: 'Your password has been changed',
+  };
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-blue-900 flex items-center justify-center px-4 flex-col">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8">
-        <div className="text-center mb-8">
-          <div className="text-4xl mb-2">🔑</div>
-          <h1 className="text-2xl font-bold text-gray-900">Forgot Password</h1>
-          <p className="text-sm text-gray-500 mt-1">
-            {step === 'request' && 'Enter your User ID to receive an OTP on your registered mobile number'}
-            {step === 'reset' && 'Enter the 6-digit OTP and set a new password'}
-            {step === 'done' && 'Your password has been changed'}
-          </p>
-        </div>
-
-        {error && (
-          <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-            {error}
-          </div>
-        )}
-
-        {notice && (
-          <div className="mb-4 rounded-lg border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
-            {notice}
-          </div>
-        )}
+    <>
+      <AuthLayout
+        eyebrow="পাসওয়ার্ড রিসেট"
+        title="Forgot Password"
+        description={stepDescription[step]}
+        icon={step === 'done' ? <CheckIcon /> : <KeyIcon />}
+      >
+        {error && <div role="alert" className="auth-alert auth-alert-error mb-5">{error}</div>}
+        {notice && <div role="status" className="auth-alert auth-alert-success mb-5">{notice}</div>}
 
         {step === 'request' && (
-          <form onSubmit={(e) => { e.preventDefault(); requestOtp(); }} className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">User ID</label>
-              <input type="text" value={userId} required
+          <form onSubmit={(e) => { e.preventDefault(); requestOtp(); }} className="space-y-5">
+            <AuthField id="reset-user" label="User ID" icon={<UserIcon />}>
+              <input
+                id="reset-user"
+                type="text"
+                value={userId}
+                required
                 onChange={(e) => setUserId(e.target.value.replace(/[^a-zA-Z]/g, ''))}
-                autoComplete="username" placeholder="username"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
-            <button type="submit" disabled={busy}
-              className="w-full py-2.5 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 disabled:opacity-60 transition-colors">
+                autoComplete="username"
+                placeholder="username"
+                className="auth-input"
+              />
+            </AuthField>
+
+            <button type="submit" disabled={busy} className="auth-btn">
               {busy ? 'Sending OTP…' : 'Send OTP'}
             </button>
+
             <div className="text-center">
-              <button type="button" onClick={onBack}
-                className="text-sm text-gray-600 hover:underline">
-                ← Back to Sign In
+              <button type="button" onClick={onBack} className="auth-back">
+                <ArrowLeftIcon /> Back to Sign In
               </button>
             </div>
           </form>
         )}
 
         {step === 'reset' && (
-          <form onSubmit={resetPassword} className="space-y-4">
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">OTP</label>
-              <input type="text" inputMode="numeric" value={otp} required
+          <form onSubmit={resetPassword} className="space-y-5">
+            <AuthField id="reset-otp" label="OTP" icon={<PhoneIcon />}>
+              <input
+                id="reset-otp"
+                type="text"
+                inputMode="numeric"
+                value={otp}
+                required
                 onChange={(e) => setOtp(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
-                autoComplete="one-time-code" placeholder="6-digit OTP"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 font-mono tracking-widest" />
-            </div>
+                autoComplete="one-time-code"
+                placeholder="6-digit OTP"
+                className="auth-input auth-otp"
+              />
+            </AuthField>
 
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">New Password</label>
-              <input type={showPassword ? 'text' : 'password'} value={newPassword} required
+            <AuthField id="reset-new" label="New Password" icon={<LockIcon />}>
+              <input
+                id="reset-new"
+                type={showPassword ? 'text' : 'password'}
+                value={newPassword}
+                required
                 onChange={(e) => setNewPassword(e.target.value)}
-                autoComplete="new-password" placeholder="Minimum 6 characters"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-            </div>
+                autoComplete="new-password"
+                placeholder="Minimum 6 characters"
+                className="auth-input"
+              />
+              <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
+            </AuthField>
 
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-1">Confirm New Password</label>
-              <input type={showPassword ? 'text' : 'password'} value={confirmPassword} required
+            <AuthField id="reset-confirm" label="Confirm New Password" icon={<LockIcon />}>
+              <input
+                id="reset-confirm"
+                type={showPassword ? 'text' : 'password'}
+                value={confirmPassword}
+                required
                 onChange={(e) => setConfirmPassword(e.target.value)}
-                autoComplete="new-password" placeholder="Re-enter new password"
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-              <div className="flex items-center mt-2">
-                <input type="checkbox" id="showResetPassword"
-                  checked={showPassword}
-                  onChange={() => setShowPassword(!showPassword)}
-                  className="h-4 w-4 text-blue-600 rounded border-gray-300 cursor-pointer" />
-                <label htmlFor="showResetPassword"
-                  className="ml-2 text-sm text-gray-600 cursor-pointer select-none">
-                  Show Password
-                </label>
-              </div>
-            </div>
+                autoComplete="new-password"
+                placeholder="Re-enter new password"
+                className="auth-input"
+              />
+              <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
+            </AuthField>
 
-            <button type="submit" disabled={busy}
-              className="w-full py-2.5 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 disabled:opacity-60 transition-colors">
+            <button type="submit" disabled={busy} className="auth-btn">
               {busy ? 'Resetting…' : 'Reset Password'}
             </button>
 
-            <div className="flex justify-between text-xs">
-              <button type="button" onClick={requestOtp} disabled={busy}
-                className="text-blue-600 hover:underline disabled:opacity-60">
+            <div className="flex items-center justify-between pt-1">
+              <button type="button" onClick={requestOtp} disabled={busy} className="auth-link disabled:opacity-60">
                 Resend OTP
               </button>
-              <button type="button" onClick={onBack}
-                className="text-gray-600 hover:underline">
+              <button type="button" onClick={onBack} className="auth-back">
                 Back to Sign In
               </button>
             </div>
@@ -391,12 +1091,11 @@ function ForgotPasswordScreen({ onBack }) {
         )}
 
         {step === 'done' && (
-          <button type="button" onClick={onBack}
-            className="w-full py-2.5 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 transition-colors">
+          <button type="button" onClick={onBack} className="auth-btn">
             Back to Sign In
           </button>
         )}
-      </div>
+      </AuthLayout>
 
       {pendingConfirmation && (
         <ActionConfirmDialog
@@ -412,9 +1111,7 @@ function ForgotPasswordScreen({ onBack }) {
           }}
         />
       )}
-
-      <DisclaimerFooter theme="light" />
-    </div>
+    </>
   );
 }
 
@@ -452,75 +1149,64 @@ function LoginScreen({ onLogin }) {
   }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-900 via-slate-800 to-blue-900 flex items-center justify-center px-4 flex-col">
-      <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl p-8">
-        <div className="text-center mb-8">
-          <div className="text-4xl mb-2">🧾</div>
-          <h1 className="text-2xl font-bold text-gray-900">Kalyani Embroidery</h1>
-          <p className="text-sm text-gray-500 mt-1">Bill Management System</p>
-        </div>
+    <AuthLayout
+      eyebrow="স্বাগতম"
+      title="Kalyani Embroidery"
+      kicker="Bill Management System"
+      icon={<NeedleIcon />}
+    >
+      {error && <div role="alert" className="auth-alert auth-alert-error mb-5">{error}</div>}
 
-        {error && (
-          <div className="mb-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
-            {error}
-          </div>
-        )}
+      <form onSubmit={submit} className="space-y-5">
+        <AuthField id="login-user" label="User ID" icon={<UserIcon />}>
+          <input
+            id="login-user"
+            type="text"
+            value={userId}
+            required
+            onChange={(e) => setUserId(e.target.value.replace(/[^a-zA-Z]/g, ''))}
+            autoComplete="username"
+            placeholder="username"
+            className="auth-input"
+          />
+        </AuthField>
 
-        <form onSubmit={submit} className="space-y-4">
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-1">User ID</label>
-            <input type="text" value={userId} required
-              onChange={(e) => setUserId(e.target.value.replace(/[^a-zA-Z]/g, ''))}
-              autoComplete="username" placeholder="username"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
-          </div>
+        <AuthField
+          id="login-password"
+          label="Password"
+          icon={<LockIcon />}
+          action={
+            <button type="button" onClick={() => setShowForgot(true)} className="auth-link">
+              Forgot Password?
+            </button>
+          }
+        >
+          <input
+            id="login-password"
+            type={showPassword ? 'text' : 'password'}
+            value={password}
+            required
+            onChange={(e) => setPassword(e.target.value)}
+            autoComplete="current-password"
+            placeholder="••••••••"
+            className="auth-input"
+          />
+          <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
+        </AuthField>
 
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label className="block text-sm font-medium text-gray-700">Password</label>
-              <button type="button" onClick={() => setShowForgot(true)}
-                className="text-xs font-medium text-blue-600 hover:text-blue-700 hover:underline">
-                Forgot Password?
-              </button>
-            </div>
-            <input
-              type={showPassword ? 'text' : 'password'}
-              value={password}
-              required
-              onChange={(e) => setPassword(e.target.value)}
-              autoComplete="current-password"
-              placeholder="••••••••"
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg outline-none focus:ring-2 focus:ring-blue-500" />
+        <button type="submit" disabled={busy} className="auth-btn">
+          {busy ? 'Signing in…' : 'Sign In'}
+        </button>
+      </form>
 
-            <div className="flex items-center mt-2">
-              <input
-                type="checkbox"
-                id="showLoginPassword"
-                checked={showPassword}
-                onChange={() => setShowPassword(!showPassword)}
-                className="h-4 w-4 text-blue-600 rounded border-gray-300 cursor-pointer" />
-              <label htmlFor="showLoginPassword"
-                className="ml-2 text-sm text-gray-600 cursor-pointer select-none">
-                Show Password
-              </label>
-            </div>
-          </div>
-
-          <button type="submit" disabled={busy}
-            className="w-full py-2.5 bg-blue-600 text-white rounded-lg font-semibold hover:bg-blue-700 disabled:opacity-60 transition-colors">
-            {busy ? 'Signing in…' : 'Sign In'}
-          </button>
-        </form>
-
-        <div className="mt-6 text-xs text-gray-600 bg-gray-50 border border-gray-200 rounded-lg p-3">
-          <p className="font-semibold text-gray-700 mb-1">Default Accounts</p>
-          <p>🛡️ Admin</p>
-          <p>👤 Employee</p>
+      <div className="auth-accounts">
+        <p className="auth-accounts-title">Default Accounts</p>
+        <div className="flex flex-wrap justify-center gap-2">
+          <span className="auth-chip">🛡️ Admin</span>
+          <span className="auth-chip">👤 Employee</span>
         </div>
       </div>
-
-      <DisclaimerFooter theme="light" />
-    </div>
+    </AuthLayout>
   );
 }
 
@@ -640,7 +1326,7 @@ function UserManager({ request, currentUserId, theme, cardClass }) {
 
   return (
     <>
-    <div className={`${cardClass} border rounded-lg p-6 mb-6 shadow-sm`}>
+    <div className={`${cardClass} dash-panel p-6 mb-6`}>
       <h2 className="text-lg font-bold mb-4">👥 Manage Users</h2>
 
       {error  && <div className="mb-3 rounded border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700">{error}</div>}
@@ -809,6 +1495,7 @@ function BillingDashboard({ session, onLogout }) {
   const [savingWorkTracking, setSavingWorkTracking] = useState(false);
   const [workEditMode, setWorkEditMode] = useState(false);
   const [workEditEmployee, setWorkEditEmployee] = useState('');
+  const [workCompleteEmployee, setWorkCompleteEmployee] = useState('');
   const [pendingWorkRequests, setPendingWorkRequests] = useState([]);
   const [workActivity, setWorkActivity] = useState([]);
   const [workActivityError, setWorkActivityError] = useState('');
@@ -919,6 +1606,7 @@ function BillingDashboard({ session, onLogout }) {
     let active = true;
     setWorkEditMode(false);
     setWorkEditEmployee(measurementBill.work_completed_by || '');
+    setWorkCompleteEmployee('');
     setWorkTrackingError('');
     setWorkTrackingNotice('');
     request('/api/workers')
@@ -1077,20 +1765,30 @@ function BillingDashboard({ session, onLogout }) {
     }
   };
 
-  const markWorkComplete = async (bill) => {
+  const markWorkComplete = async (bill, workerId = '') => {
+    const worker = isAdmin
+      ? employeeUsers.find((account) => account.user_id === workerId)
+      : null;
+    if (isAdmin && !worker) {
+      setWorkTrackingError('Select the employee who completed this job.');
+      return;
+    }
     requestConfirmation(
       'Mark this job as complete?',
-      `${bill.name} · Bill #${bill.billNo} will be marked as completed by you.`,
-      () => markWorkCompleteConfirmed(bill),
+      `${bill.name} · Bill #${bill.billNo} will be marked as completed by ${worker ? worker.name : 'you'}.`,
+      () => markWorkCompleteConfirmed(bill, worker?.user_id),
       'Mark Complete'
     );
   };
 
-  const markWorkCompleteConfirmed = async (bill) => {
+  const markWorkCompleteConfirmed = async (bill, workerId) => {
     setSavingWorkTracking(true);
     setWorkTrackingError('');
     try {
-      const completion = await request(`/api/bills/${bill.id}/work-complete`, { method: 'POST' });
+      const completion = await request(`/api/bills/${bill.id}/work-complete`, {
+        method: 'POST',
+        ...(workerId ? { body: { workerId } } : {}),
+      });
       const updatedBill = { ...bill, ...completion };
       setBills((currentBills) => currentBills.map((currentBill) =>
         currentBill.id === bill.id ? { ...currentBill, ...completion } : currentBill
@@ -1415,8 +2113,8 @@ function BillingDashboard({ session, onLogout }) {
     greetingText = 'Good Evening 🌆';
   }
 
-  const bgClass    = theme === 'dark' ? 'bg-gray-900 text-white' : 'bg-slate-100 text-black';
-  const cardClass  = theme === 'dark' ? 'bg-gray-800 border-gray-700 text-white' : 'bg-white border-gray-200 text-gray-900';
+  const bgClass    = theme === 'dark' ? 'dash-root is-dark' : 'dash-root';
+  const cardClass  = 'dash-card';
   const inputClass = `px-3 py-2 border rounded outline-none ${
     theme === 'dark' ? 'bg-gray-700 border-gray-600 text-white' : 'bg-white border-gray-300 text-gray-900'
   }`;
@@ -1448,7 +2146,7 @@ function BillingDashboard({ session, onLogout }) {
       case 'delivery_reminder_rescheduled':
         return `${activity.actor_name} rescheduled the delivery reminder — ${activity.customer_name} (${activity.target_worker_name}).`;
       case 'work_completed':
-        return `${activity.actor_name} marked the job as complete — ${billLabel}.`;
+        return `${activity.actor_name} marked the job as complete${activity.target_worker_name && activity.target_worker_name !== activity.actor_name ? ` for ${activity.target_worker_name}` : ''} — ${billLabel}.`;
       case 'work_assigned':
         return `${activity.actor_name} reassigned the job: ${activity.previous_worker_name || '—'} → ${activity.target_worker_name} — ${billLabel}.`;
       case 'work_change_requested':
@@ -1592,14 +2290,34 @@ function BillingDashboard({ session, onLogout }) {
                   </p>
                 )}
                 {!measurementBill.work_completed_by && (
-                  <button
-                    type="button"
-                    onClick={() => markWorkComplete(measurementBill)}
-                    disabled={savingWorkTracking}
-                    className="mt-3 min-h-10 rounded-lg bg-green-600 px-4 py-2 font-semibold text-white hover:bg-green-700 disabled:opacity-60"
-                  >
-                    {savingWorkTracking ? 'Saving…' : '✓ Mark Complete'}
-                  </button>
+                  <>
+                    {isAdmin && (
+                      <label className="mt-3 flex flex-col gap-1 text-xs font-semibold">
+                        Who completed this job?
+                        <select
+                          value={workCompleteEmployee}
+                          onChange={(event) => setWorkCompleteEmployee(event.target.value)}
+                          disabled={savingWorkTracking}
+                          className={`${inputClass} text-sm font-normal`}
+                        >
+                          <option value="">Select an employee or admin</option>
+                          {employeeUsers.map((worker) => (
+                            <option key={worker.user_id} value={worker.user_id}>
+                              {worker.name} ({worker.role === 'admin' ? 'Admin' : 'Employee'})
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => markWorkComplete(measurementBill, workCompleteEmployee)}
+                      disabled={savingWorkTracking || (isAdmin && !workCompleteEmployee)}
+                      className="mt-3 min-h-10 rounded-lg bg-green-600 px-4 py-2 font-semibold text-white hover:bg-green-700 disabled:opacity-60"
+                    >
+                      {savingWorkTracking ? 'Saving…' : '✓ Mark Complete'}
+                    </button>
+                  </>
                 )}
                 {measurementBill.work_completed_by && (
                   <div className="mt-3">
@@ -1754,14 +2472,14 @@ function BillingDashboard({ session, onLogout }) {
         </div>
       )}
 
-      <div className={`border-b shadow-sm ${theme === 'dark' ? 'bg-gray-800 border-gray-700' : 'bg-white border-gray-200'}`}>
+      <div className="dash-header">
         <div className="w-full max-w-7xl mx-auto px-3 sm:px-6 py-4">
           <div className="flex flex-col md:flex-row items-center justify-between gap-4">
 
             <div className="text-center md:text-left w-full md:w-auto">
               <div className="flex items-center justify-center md:justify-start gap-2">
                 <span className="text-xl">👋</span>
-                <h1 className="text-xl sm:text-2xl font-bold">{greetingText}, {user.name}</h1>
+                <h1 className="dash-title">{greetingText}, {user.name}</h1>
               </div>
               <p className={`text-xs sm:text-sm mt-0.5 ${theme === 'dark' ? 'text-gray-300' : 'text-gray-600'}`}>
                 📅 {currentTime.toLocaleDateString()} | ⏰ {currentTime.toLocaleTimeString()} | {isAdmin ? 'Admin Portal' : 'Employee Portal'}
@@ -1847,7 +2565,7 @@ function BillingDashboard({ session, onLogout }) {
               </div>
 
               <button onClick={confirmAndLogout}
-                className="px-3 py-2 rounded-lg bg-red-600 text-white text-xs sm:text-sm font-semibold hover:bg-red-700 shadow transition-all">
+                className="dash-btn dash-btn-danger">
                 Logout ⏏️
               </button>
             </div>
@@ -1983,20 +2701,20 @@ function BillingDashboard({ session, onLogout }) {
 
         <div className="mb-6 flex flex-wrap gap-3">
           <button onClick={() => { resetForm(); setShowForm(!showForm); }}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 font-medium text-sm shadow">
+            className="dash-btn dash-btn-primary">
             {showForm ? '✕ Cancel' : '+ Add New Bill'}
           </button>
 
           {isAdmin && (
             <>
               <button onClick={() => setShowUsers(!showUsers)}
-                className="px-4 py-2 bg-purple-600 text-white rounded-lg hover:bg-purple-700 font-medium text-sm shadow">
+                className="dash-btn dash-btn-ghost">
                 {showUsers ? '✕ Close Users' : '👥 Manage Users'}
               </button>
               <button
                 type="button"
                 onClick={openWorkStats}
-                className="px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 font-medium text-sm shadow"
+                className="dash-btn dash-btn-gold"
               >
                 📊 কাজের হিসাব
               </button>
@@ -2010,7 +2728,7 @@ function BillingDashboard({ session, onLogout }) {
         )}
 
         {showForm && (
-          <div className={`${cardClass} border rounded-lg p-4 sm:p-6 mb-6 shadow-md`}>
+          <div className={`${cardClass} dash-panel p-4 sm:p-6 mb-6`}>
             <h2 className="text-lg font-bold mb-4">{editingId ? 'Edit Bill' : 'Add New Bill'}</h2>
 
             {formError && (
@@ -2178,9 +2896,9 @@ function BillingDashboard({ session, onLogout }) {
           </div>
         )}
 
-        <div className={`${cardClass} border rounded-lg overflow-hidden shadow-sm`}>
+        <div className={`${cardClass} dash-panel overflow-hidden`}>
           <div className="overflow-x-auto">
-            <table className="w-full text-xs sm:text-sm whitespace-nowrap">
+            <table className="dash-table w-full text-xs sm:text-sm whitespace-nowrap">
               <thead className={theme === 'dark' ? 'bg-gray-700 text-gray-200' : 'bg-gray-100 text-gray-700'}>
                 <tr>
                   <th className="px-3 sm:px-4 py-3 text-left font-semibold">Name</th>
@@ -2240,7 +2958,7 @@ function BillingDashboard({ session, onLogout }) {
                         {!bill.work_completed_by && (
                           <button
                             type="button"
-                            onClick={() => markWorkComplete(bill)}
+                            onClick={() => isAdmin ? setMeasurementBill(bill) : markWorkComplete(bill)}
                             disabled={savingWorkTracking}
                             className="min-h-10 rounded-lg bg-green-600 px-3 py-2 text-xs font-semibold text-white hover:bg-green-700 disabled:opacity-60"
                           >

@@ -1,4 +1,4 @@
-from fastapi import FastAPI, HTTPException, Header, Depends, Request, status
+from fastapi import FastAPI, HTTPException, Header, Depends, Request, Body, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
@@ -609,6 +609,17 @@ class WorkCompletionAssignment(BaseModel):
         return value.strip()
 
 
+class WorkCompletionMark(BaseModel):
+    workerId: Optional[str] = Field(None, min_length=2, max_length=32)
+
+    @field_validator("workerId")
+    @classmethod
+    def validate_worker_id(cls, value):
+        if value is not None and not is_valid_user_id(value):
+            raise ValueError("Worker ID must contain only alphabets")
+        return value.strip() if value is not None else None
+
+
 class WorkChangeResponse(BaseModel):
     accept: bool
 
@@ -853,7 +864,11 @@ def accept_delivery_alert(bill_id: int, user_id: str = Depends(current_user)):
 
 
 @app.post("/api/bills/{bill_id}/work-complete")
-def mark_work_complete(bill_id: int, user_id: str = Depends(current_user)):
+def mark_work_complete(
+    bill_id: int,
+    assignment: WorkCompletionMark = Body(default=WorkCompletionMark()),
+    user_id: str = Depends(current_user),
+):
     with db_session() as (conn, c, db_type):
         execute(c, db_type, "SELECT name, role FROM users WHERE user_id = ?", (user_id,))
         user = c.fetchone()
@@ -864,24 +879,40 @@ def mark_work_complete(bill_id: int, user_id: str = Depends(current_user)):
         if not bill:
             raise HTTPException(status_code=404, detail="Bill not found")
 
+        worker_id, worker_name, worker_role = user_id, user[0], user[1]
+        if user[1] == "admin":
+            if not assignment.workerId:
+                raise HTTPException(status_code=400, detail="Select who completed the work")
+            execute(
+                c, db_type,
+                "SELECT user_id, name, role FROM users WHERE user_id = ? AND role IN ('employee', 'admin')",
+                (assignment.workerId,),
+            )
+            worker = c.fetchone()
+            if not worker:
+                raise HTTPException(status_code=400, detail="Select a valid employee or admin")
+            worker_id, worker_name, worker_role = worker[0], worker[1], worker[2]
+        elif assignment.workerId:
+            raise HTTPException(status_code=403, detail="Only admins can assign work completion to another user")
+
         completed_at = datetime.now(timezone.utc).isoformat()
         execute(
             c, db_type,
             "UPDATE bills SET work_completed_by = ?, work_completed_at = ? WHERE id = ? AND work_completed_by IS NULL",
-            (user_id, completed_at, bill_id),
+            (worker_id, completed_at, bill_id),
         )
         if c.rowcount == 0:
             execute(c, db_type, "SELECT id FROM bills WHERE id = ?", (bill_id,))
             if not c.fetchone():
                 raise HTTPException(status_code=404, detail="Bill not found")
             raise HTTPException(status_code=409, detail="Work has already been marked complete")
-        record_work_activity(c, db_type, "work_completed", user[0], bill[0], bill[1], None, user[0])
+        record_work_activity(c, db_type, "work_completed", user[0], bill[0], bill[1], None, worker_name)
         conn.commit()
 
     return {
-        "work_completed_by": user_id,
-        "work_completed_by_name": user[0],
-        "work_completed_by_role": user[1],
+        "work_completed_by": worker_id,
+        "work_completed_by_name": worker_name,
+        "work_completed_by_role": worker_role,
         "work_completed_at": completed_at,
         "work_change_requested_by": None,
         "work_change_requested_to": None,

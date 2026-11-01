@@ -878,38 +878,52 @@ app.post("/api/bills/:id/delivery-alert/accept", requireAuth, async (req, res) =
   res.json({ message: "Delivery alert accepted" });
 });
 
-app.post("/api/bills/:id/work-complete", requireAuth, async (req, res) => {
-  const billId = parseId(req.params.id);
-  const [user] = await query("SELECT name, role FROM users WHERE user_id = ?", [req.userId]);
-  if (!user) throw new HttpError(401, "User not found");
-  const [billDetails] = await query("SELECT name, billNo FROM bills WHERE id = ?", [billId]);
-  if (!billDetails) throw new HttpError(404, "Bill not found");
+app.post(
+  "/api/bills/:id/work-complete",
+  requireAuth,
+  validate(z.object({ workerId: z.string().min(2).max(32).regex(USER_ID_RE).optional() }).strict()),
+  async (req, res) => {
+    const billId = parseId(req.params.id);
+    const [user] = await query("SELECT name, role FROM users WHERE user_id = ?", [req.userId]);
+    if (!user) throw new HttpError(401, "User not found");
+    const [billDetails] = await query("SELECT name, billNo FROM bills WHERE id = ?", [billId]);
+    if (!billDetails) throw new HttpError(404, "Bill not found");
 
-  const completedAt = new Date().toISOString();
-  const updated = await query(
-    "UPDATE bills SET work_completed_by = ?, work_completed_at = ? WHERE id = ? AND work_completed_by IS NULL RETURNING id",
-    [
-    req.userId,
-    completedAt,
-    billId,
-    ]
-  );
-  if (updated.length === 0) {
-    const [bill] = await query("SELECT id FROM bills WHERE id = ?", [billId]);
-    if (!bill) throw new HttpError(404, "Bill not found");
-    throw new HttpError(409, "Work has already been marked complete");
+    let worker = { user_id: req.userId, name: user.name, role: user.role };
+    if (user.role === "admin") {
+      if (!req.body.workerId) throw new HttpError(400, "Select who completed the work");
+      const [selectedWorker] = await query(
+        "SELECT user_id, name, role FROM users WHERE user_id = ? AND role IN ('employee', 'admin')",
+        [req.body.workerId]
+      );
+      if (!selectedWorker) throw new HttpError(400, "Select a valid employee or admin");
+      worker = selectedWorker;
+    } else if (req.body.workerId) {
+      throw new HttpError(403, "Only admins can assign work completion to another user");
+    }
+
+    const completedAt = new Date().toISOString();
+    const updated = await query(
+      "UPDATE bills SET work_completed_by = ?, work_completed_at = ? WHERE id = ? AND work_completed_by IS NULL RETURNING id",
+      [worker.user_id, completedAt, billId]
+    );
+    if (updated.length === 0) {
+      const [bill] = await query("SELECT id FROM bills WHERE id = ?", [billId]);
+      if (!bill) throw new HttpError(404, "Bill not found");
+      throw new HttpError(409, "Work has already been marked complete");
+    }
+    await recordWorkActivity("work_completed", user.name, billDetails.name, billDetails.billNo, null, worker.name);
+    res.json({
+      work_completed_by: worker.user_id,
+      work_completed_by_name: worker.name,
+      work_completed_by_role: worker.role,
+      work_completed_at: completedAt,
+      work_change_requested_by: null,
+      work_change_requested_to: null,
+      work_change_requested_at: null,
+    });
   }
-  await recordWorkActivity("work_completed", user.name, billDetails.name, billDetails.billNo, null, user.name);
-  res.json({
-    work_completed_by: req.userId,
-    work_completed_by_name: user.name,
-    work_completed_by_role: user.role,
-    work_completed_at: completedAt,
-    work_change_requested_by: null,
-    work_change_requested_to: null,
-    work_change_requested_at: null,
-  });
-});
+);
 
 app.put("/api/bills/:id/work-complete", requireAuth, requireAdmin, validate(z.object({
   workerId: z.string().min(2).max(32).regex(USER_ID_RE),
