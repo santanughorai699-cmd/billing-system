@@ -39,9 +39,6 @@
   .notification-pop-in, .notification-badge-pulse, .app-dialog-enter { animation: none; }
 }
 
-/* ============================================================
-   AUTH SCREENS (login + forgot password) — embroidery theme
-   ============================================================ */
 :root {
   --auth-maroon: #7a1f3d;
   --auth-gold: #c9a24a;
@@ -60,7 +57,6 @@
     linear-gradient(165deg, #2a0f1c 0%, #3b1426 48%, #170a12 100%);
 }
 
-/* subtle paisley / flower motif pattern across the background */
 .auth-bg::before {
   content: "";
   position: absolute;
@@ -77,7 +73,6 @@
   z-index: 1;
 }
 
-/* ivory fabric card with woven texture and dashed "stitch" border */
 .auth-card {
   position: relative;
   border-radius: 28px;
@@ -106,7 +101,6 @@
   to { opacity: 1; transform: none; }
 }
 
-/* medallion with an embroidery-hoop ring that slowly turns */
 .auth-medallion {
   position: relative;
   width: 74px;
@@ -171,7 +165,6 @@
   color: #7a6553;
 }
 
-/* needle-and-thread line that draws itself under the header */
 .auth-thread {
   display: block;
   width: 100%;
@@ -370,9 +363,6 @@
   .auth-thread path { animation: none !important; stroke-dashoffset: 0; }
   .auth-btn::after { transition: none; }
 }
-/* ============================================================
-   DASHBOARD — embroidery ledger theme (same family as login)
-   ============================================================ */
 .dash-root {
   --d-maroon: #7a1f3d;
   --d-maroon-hi: #9b2c3f;
@@ -407,7 +397,6 @@
     linear-gradient(170deg, #2a0f1c 0%, #170a12 100%);
 }
 
-/* header: ivory/dark surface with a dashed gold stitch line underneath */
 .dash-root .dash-header {
   position: relative;
   background: var(--d-surface);
@@ -438,7 +427,6 @@
   .dash-root .dash-title { font-size: 1.7rem; }
 }
 
-/* buttons */
 .dash-root .dash-btn {
   display: inline-flex;
   align-items: center;
@@ -469,7 +457,6 @@
   box-shadow: none;
 }
 
-/* cards and stitched panels */
 .dash-root .dash-card {
   position: relative;
   background: var(--d-surface);
@@ -503,7 +490,6 @@
   line-height: 1.1;
 }
 
-/* bills table */
 .dash-root .dash-table thead {
   background: linear-gradient(90deg, #5a1528 0%, #7a1f3d 55%, #8f3a2a 100%);
   color: #fdf3dc;
@@ -561,7 +547,6 @@
   padding: 0.5rem 1.1rem;
 }
 
-/* inputs inside the dashboard follow the theme */
 .dash-root input:not([type="checkbox"]):not([type="file"]),
 .dash-root select {
   background-color: var(--d-input);
@@ -588,7 +573,6 @@
   box-shadow: none;
 }
 
-/* dialogs keep their Tailwind colours in dark mode, so align them with the theme */
 .dash-root.is-dark .bg-gray-800 { background-color: var(--d-surface); }
 .dash-root.is-dark .border-gray-700 { border-color: var(--d-line); }
 
@@ -645,8 +629,8 @@ async function api(path, { method = 'GET', body, token } = {}) {
 }
 
 
-const validateName = (name) => /^[a-zA-Z\s]+$/.test(name) && name.trim().length > 0;
-const validateUserId = (userId) => /^[a-zA-Z]+$/.test(userId) && userId.trim().length > 0;
+const validateName = (name) => /^[a-zA-Z\s]{1,80}$/.test(name.trim());
+const validateUserId = (userId) => /^[a-zA-Z]{2,32}$/.test(userId.trim());
 const validatePhone = (phone) => /^[0-9]{10}$/.test(phone);
 const validateMobile = (phone) => /^[6-9][0-9]{9}$/.test(phone);
 const formatDateDDMMYY = (value) => {
@@ -774,8 +758,6 @@ function TextEntryDialog({ theme, title, label, initialValue = '', password = fa
   );
 }
 
-
-/* ---------- Auth UI kit (login + forgot password) ---------- */
 
 const svgBase = {
   width: 18,
@@ -1449,7 +1431,7 @@ function BillingDashboard({ session, onLogout }) {
   const itemPickerRef = useRef(null);
   const measurementPickerRef = useRef(null);
   const itemOptions = ['Blouse', 'Churider', 'Pant', 'Lehenga', 'Sari'];
-  const measurementFields = ['ঝুল', 'ছাতি', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'পে', 'কছ'];
+  const measurementFields = ['ঝুল', 'ছাতি', 'পে', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'সামনে', 'পিছনে (কছ)'];
 
   const parseItemSummary = (summary) => {
     const current = Object.fromEntries(itemOptions.map((item) => [item, 0]));
@@ -1983,7 +1965,6 @@ function BillingDashboard({ session, onLogout }) {
       setFormError('Phone must be 10 digits (India only)');
       return;
     }
-    // Bill No: space diye save hole trim hoye khali hoy, tai trim kore check kori
     const billNo = formData.billNo.trim();
     if (!billNo) {
       setFormError('Bill No is required');
