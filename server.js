@@ -9,6 +9,7 @@ const express = require("express");
 const cors = require("cors");
 const he = require("he");
 const { z } = require("zod");
+const { createClient } = require("@libsql/client");
 
 const pbkdf2 = promisify(crypto.pbkdf2);
 
@@ -21,7 +22,13 @@ const log = {
 
 const splitList = (value) => value.split(",").map((s) => s.trim()).filter(Boolean);
 
-const DATABASE_URL = process.env.DATABASE_URL;
+const TURSO_DATABASE_URL =
+  process.env.TURSO_DATABASE_URL ||
+  "libsql://kalyani-db-santanu2007.aws-ap-southeast-1.turso.io";
+const TURSO_AUTH_TOKEN =
+  process.env.TURSO_AUTH_TOKEN ||
+  "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTU4MDk1MDIsImlkIjoiMDFhMjFlOTUtYTkwMS03YjQzLThhZTMtZTczOGFiM2YwNzdlIiwia2lkIjoiYVVOZHV5TkRJQkh1Qlpqai1DNW5FQ19FTWdOeEtUbm03YWVINHRPTGpzVSIsInJpZCI6IjMxODY0Y2ViLWZlYjItNGVkYi1iOTVmLWRjNTRmNWMyZjY4NyJ9.rCxkXr2N9ytq4TiibMhNJ9BZv2FsHxg7vah0dx3T53O8HhUzZP5Z5yzoJ3v6mfZ6luZq_RFFjdao6DQmwF-lBg";
+
 const ALLOWED_ORIGINS = splitList(
   process.env.ALLOWED_ORIGINS ?? "http://localhost:8000,http://127.0.0.1:8000,null"
 );
@@ -323,38 +330,34 @@ async function verifyPassword(plainPassword, storedHash) {
 const hashSessionToken = (token) =>
   crypto.createHash("sha256").update(token, "utf8").digest("hex");
 
-let DB_TYPE = "sqlite";
-let pool = null;
-let sqlite = null;
+let db = null;
 
 function connectDatabase() {
-  if (DATABASE_URL && DATABASE_URL.startsWith("postgres")) {
-    const { Pool } = require("pg");
-    DB_TYPE = "postgres";
-    pool = new Pool({ connectionString: DATABASE_URL.split("?")[0] });
-  } else {
-    const Database = require("better-sqlite3");
-    sqlite = new Database("billing_system.db", { timeout: 10000 });
-  }
+  db = createClient({
+    url: TURSO_DATABASE_URL.trim(),
+    authToken: TURSO_AUTH_TOKEN.trim(),
+  });
+  log.info("Connected to Turso Cloud SQLite");
 }
 
-function translateSql(sql) {
-  if (DB_TYPE !== "postgres") return sql;
-  let n = 0;
-  return sql
-    .replace(/INTEGER PRIMARY KEY AUTOINCREMENT/g, "SERIAL PRIMARY KEY")
-    .replace(/\?/g, () => "$" + ++n);
+function normalizeRows(result) {
+  if (!result || !result.rows) return [];
+  return result.rows.map((row) => {
+    const obj = {};
+    for (const key of Object.keys(row)) {
+      if (Number.isNaN(Number(key))) {
+        const val = row[key];
+        obj[key] = typeof val === "bigint" ? Number(val) : val;
+      }
+    }
+    return obj;
+  });
 }
 
-async function query(sql, params = [], client = null) {
-  if (DB_TYPE === "postgres") {
-    const result = await (client || pool).query(translateSql(sql), params);
-    return result.rows;
-  }
-  const statement = sqlite.prepare(sql);
-  if (statement.reader) return statement.all(...params);
-  statement.run(...params);
-  return [];
+async function query(sql, params = [], tx = null) {
+  const executor = tx || db;
+  const result = await executor.execute({ sql, args: params });
+  return normalizeRows(result);
 }
 
 async function recordWorkActivity(eventType, actorName, customerName, billNo, previousWorkerName, targetWorkerName) {
@@ -378,28 +381,13 @@ async function deleteExpiredWorkActivity() {
 }
 
 async function withTransaction(work) {
-  if (DB_TYPE === "postgres") {
-    const client = await pool.connect();
-    try {
-      await client.query("BEGIN");
-      const result = await work((sql, params) => query(sql, params, client));
-      await client.query("COMMIT");
-      return result;
-    } catch (err) {
-      await client.query("ROLLBACK");
-      throw err;
-    } finally {
-      client.release();
-    }
-  }
-
-  sqlite.exec("BEGIN");
+  const tx = await db.transaction("write");
   try {
-    const result = await work((sql, params) => query(sql, params));
-    sqlite.exec("COMMIT");
+    const result = await work((sql, params) => query(sql, params, tx));
+    await tx.commit();
     return result;
   } catch (err) {
-    sqlite.exec("ROLLBACK");
+    await tx.rollback();
     throw err;
   }
 }
@@ -426,14 +414,9 @@ async function initDatabase() {
     created_at TEXT
   )`);
 
-  const billColumns = DB_TYPE === "postgres"
-    ? await query(
-        "SELECT column_name FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'bills'"
-      )
-    : await query("PRAGMA table_info(bills)");
-  const billColumnNames = new Set(
-    billColumns.map((column) => DB_TYPE === "postgres" ? column.column_name : column.name)
-  );
+  const billColumns = await query("PRAGMA table_info(bills)");
+  const billColumnNames = new Set(billColumns.map((column) => column.name));
+
   if (!billColumnNames.has("delivery_date")) {
     await query("ALTER TABLE bills ADD COLUMN delivery_date TEXT");
   }
@@ -479,21 +462,17 @@ async function initDatabase() {
     created_at TEXT NOT NULL
   )`);
 
-  const userPhoneColumn = DB_TYPE === "postgres"
-    ? await query(
-        "SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'users' AND column_name = 'phone'"
-      )
-    : (await query("PRAGMA table_info(users)")).filter((column) => column.name === "phone");
-  if (userPhoneColumn.length === 0) {
+  const userColumns = await query("PRAGMA table_info(users)");
+  if (!userColumns.some((column) => column.name === "phone")) {
     await query("ALTER TABLE users ADD COLUMN phone TEXT");
   }
 
   await query(`CREATE TABLE IF NOT EXISTS password_resets (
     user_id TEXT PRIMARY KEY,
     otp_hash TEXT NOT NULL,
-    expires_at BIGINT NOT NULL,
+    expires_at INTEGER NOT NULL,
     attempts INTEGER NOT NULL DEFAULT 0,
-    created_at BIGINT NOT NULL
+    created_at INTEGER NOT NULL
   )`);
 
   const [{ count }] = await query("SELECT COUNT(*) AS count FROM users");
@@ -568,7 +547,6 @@ const BillInput = z.object({
       "Phone must be a valid 10-digit Indian mobile number"
     )
     .transform((v) => "91" + normalizePhoneDigits(v).slice(-10)),
-  // Bill No: trim korar pore khali hole reject korbe (shudhu space diye save hoy na)
   billNo: z
     .string()
     .max(50)
@@ -1112,25 +1090,15 @@ app.get("/api/work-activity", requireAuth, async (_req, res) => {
 });
 
 app.get("/api/work-stats", requireAuth, requireAdmin, async (req, res) => {
-  const rows = DB_TYPE === "postgres"
-    ? await query(
-        `SELECT (bills.work_completed_at::timestamptz AT TIME ZONE 'Asia/Kolkata')::date::text AS work_date,
-                bills.work_completed_by AS worker_id, COALESCE(users.name, bills.work_completed_by) AS worker_name,
-                COALESCE(users.role, 'unknown') AS worker_role, COUNT(*) AS job_count
-         FROM bills LEFT JOIN users ON users.user_id = bills.work_completed_by
-         WHERE bills.work_completed_at IS NOT NULL
-         GROUP BY work_date, worker_id, worker_name, worker_role
-         ORDER BY work_date DESC, worker_name`
-      )
-    : await query(
-        `SELECT strftime('%Y-%m-%d', bills.work_completed_at, '+5 hours', '+30 minutes') AS work_date,
-                bills.work_completed_by AS worker_id, COALESCE(users.name, bills.work_completed_by) AS worker_name,
-                COALESCE(users.role, 'unknown') AS worker_role, COUNT(*) AS job_count
-         FROM bills LEFT JOIN users ON users.user_id = bills.work_completed_by
-         WHERE bills.work_completed_at IS NOT NULL
-         GROUP BY work_date, worker_id, worker_name, worker_role
-         ORDER BY work_date DESC, worker_name`
-      );
+  const rows = await query(
+    `SELECT strftime('%Y-%m-%d', bills.work_completed_at, '+5 hours', '+30 minutes') AS work_date,
+            bills.work_completed_by AS worker_id, COALESCE(users.name, bills.work_completed_by) AS worker_name,
+            COALESCE(users.role, 'unknown') AS worker_role, COUNT(*) AS job_count
+     FROM bills LEFT JOIN users ON users.user_id = bills.work_completed_by
+     WHERE bills.work_completed_at IS NOT NULL
+     GROUP BY work_date, worker_id, worker_name, worker_role
+     ORDER BY work_date DESC, worker_name`
+  );
   res.json(rows);
 });
 
@@ -1171,7 +1139,7 @@ app.post("/api/users", requireAuth, requireAdmin, validate(UserCreate), async (r
     await hashPassword(data.password),
     data.name || data.user_id,
     data.role,
-    data.phone,
+    data.phone || null,
   ]);
   await recordUserActivity(req, "user_created", data.name || data.user_id, `${data.role} account · ${data.user_id}`);
 
@@ -1364,8 +1332,13 @@ app.put("/api/users/:user_id/phone", requireAuth, validate(PhoneUpdate), async (
   res.json({ message: "Mobile number updated" });
 });
 
-app.get("/api/health", (req, res) => {
-  res.json({ status: "ok" });
+app.get("/api/health", async (req, res) => {
+  try {
+    await query("SELECT 1");
+    res.json({ status: "ok", database: "connected" });
+  } catch (err) {
+    res.status(500).json({ status: "error", detail: err.message });
+  }
 });
 
 const INDEX_PATH = path.join(__dirname, "index.html");
