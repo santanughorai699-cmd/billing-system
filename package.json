@@ -2,7 +2,7 @@
   "name": "billing-api",
   "version": "1.0.0",
   "private": true,
-  "description": "Express port of the FastAPI billing backend",
+  "description": "Express port of the FastAPI billing backend with Turso SQLite",
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
@@ -12,11 +12,10 @@
     "node": ">=18"
   },
   "dependencies": {
-    "better-sqlite3": "^11.10.0",
+    "@libsql/client": "^0.18.0",
     "cors": "^2.8.5",
     "express": "^5.1.0",
     "he": "^1.2.0",
-    "pg": "^8.13.0",
     "zod": "^3.23.8"
   }
 }
