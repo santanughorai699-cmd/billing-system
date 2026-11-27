@@ -22,8 +22,12 @@ const log = {
 
 const splitList = (value) => value.split(",").map((s) => s.trim()).filter(Boolean);
 
-const TURSO_DATABASE_URL = process.env.TURSO_DATABASE_URL;
-const TURSO_AUTH_TOKEN = process.env.TURSO_AUTH_TOKEN;
+const TURSO_DATABASE_URL =
+  process.env.TURSO_DATABASE_URL ||
+  "libsql://kalyani-db-santanu2007.aws-ap-southeast-1.turso.io";
+const TURSO_AUTH_TOKEN =
+  process.env.TURSO_AUTH_TOKEN ||
+  "eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCJ9.eyJhIjoicnciLCJpYXQiOjE3OTU4MDk1MDIsImlkIjoiMDFhMjFlOTUtYTkwMS03YjQzLThhZTMtZTczOGFiM2YwNzdlIiwia2lkIjoiYVVOZHV5TkRJQkh1Qlpqai1DNW5FQ19FTWdOeEtUbm03YWVINHRPTGpzVSIsInJpZCI6IjMxODY0Y2ViLWZlYjItNGVkYi1iOTVmLWRjNTRmNWMyZjY4NyJ9.rCxkXr2N9ytq4TiibMhNJ9BZv2FsHxg7vah0dx3T53O8HhUzZP5Z5yzoJ3v6mfZ6luZq_RFFjdao6DQmwF-lBg";
 
 const ALLOWED_ORIGINS = splitList(
   process.env.ALLOWED_ORIGINS ?? "http://localhost:8000,http://127.0.0.1:8000,null"
@@ -40,7 +44,7 @@ const IP_BAN_DURATION = 1800;
 const SESSION_TTL_HOURS = 24;
 const WORK_ACTIVITY_RETENTION_HOURS = 24;
 const PBKDF2_ITERATIONS = 260_000;
-const MEASUREMENT_FIELDS = ["ঝুল", "ছাতি", "কোমর", "পুট", "হাতা", "মহরী", "মহড়া", "পে", "কছ"];
+const MEASUREMENT_FIELDS = ["ঝুল", "ছাতি", "পে", "কোমর", "পুট", "হাতা", "মহরী", "মহড়া", "সামনে", "পিছনে (কছ)"];
 
 const nowSec = () => Date.now() / 1000;
 
@@ -329,16 +333,11 @@ const hashSessionToken = (token) =>
 let db = null;
 
 function connectDatabase() {
-  if (TURSO_DATABASE_URL) {
-    db = createClient({
-      url: TURSO_DATABASE_URL.trim(),
-      authToken: TURSO_AUTH_TOKEN ? TURSO_AUTH_TOKEN.trim() : undefined,
-    });
-    log.info("Connected to Turso Cloud SQLite");
-  } else {
-    db = createClient({ url: "file:billing_system.db" });
-    log.warn("TURSO_DATABASE_URL not set. Using local SQLite file.");
-  }
+  db = createClient({
+    url: TURSO_DATABASE_URL.trim(),
+    authToken: TURSO_AUTH_TOKEN.trim(),
+  });
+  log.info("Connected to Turso Cloud SQLite");
 }
 
 function normalizeRows(result) {
