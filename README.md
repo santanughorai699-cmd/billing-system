@@ -1,13 +1,11 @@
 # Kalyani Embroidery Bill Management System
 
-A bill-management web app with a React-based frontend, an Express backend (`server.js`), and an alternate FastAPI backend (`index.py`). Both backends serve `index.html` and use SQLite by default; they can use PostgreSQL when `DATABASE_URL` is configured.
+A bill-management web app with a React-based frontend and an Express backend (`server.js`). The app serves `index.html` and uses SQLite by default; it can use PostgreSQL when `DATABASE_URL` is configured.
 
 ## Requirements
 
 - Node.js 18 or newer and npm to run the Express backend
-- Python 3.8 or newer to run the FastAPI backend
-
-## Run with Node.js (recommended)
+## Run with Node.js
 
 From the project directory, install dependencies and start the server:
 
@@ -19,19 +17,6 @@ npm start
 Open [http://localhost:8000](http://localhost:8000). To use Node's watch mode during development, run `npm run dev`.
 
 The server uses port `8000` by default. Set the `PORT` environment variable to use a different port.
-
-## Run with Python (alternative)
-
-Install the Python dependencies and start FastAPI:
-
-```powershell
-python -m pip install -r requirements.txt
-python index.py
-```
-
-Open [http://localhost:8000](http://localhost:8000). The app's API documentation is disabled by default.
-
-Run only one backend at a time unless you configure different ports and database settings.
 
 ## Initial accounts
 
@@ -49,7 +34,7 @@ User IDs are case-insensitive. These defaults are only used when the `users` tab
 
 SQLite is used unless `DATABASE_URL` starts with `postgres`. With SQLite, the database file `billing_system.db` is created in the directory where the server is started. Bills, users, and sessions are stored there and persist across restarts.
 
-To use PostgreSQL, set `DATABASE_URL` to your PostgreSQL connection URL. The Node backend includes the `pg` package. The Python backend also requires `psycopg2-binary`, which is listed in `requirements.txt`.
+To use PostgreSQL, set `DATABASE_URL` to your PostgreSQL connection URL.
 
 Back up the database regularly. **Deleting `billing_system.db` permanently removes the locally stored bills and accounts**; the app will create a new database and seed the initial accounts on its next startup.
 
@@ -80,17 +65,15 @@ Back up the database regularly. **Deleting `billing_system.db` permanently remov
 | `ALLOWED_ORIGINS` | Comma-separated allowed browser origins | `http://localhost:8000,http://127.0.0.1:8000,null` |
 | `ALLOWED_HOSTS` | Comma-separated allowed hostnames | `*` |
 
-For the Python backend, set `ENV=development` to enable Uvicorn reload. Do not expose a development server directly to the public internet.
-
 ## Troubleshooting
 
 ### The page reports that the backend is unreachable
 
-Confirm that one backend is running, then reload the page. Check the server console for startup or database errors.
+Confirm that the Express server is running, then reload the page. Check the server console for startup or database errors.
 
 ### Port 8000 is already in use
 
-Stop the other process using the port or set a different `PORT` for the Express backend. The Python entry point currently uses port `8000`.
+Stop the other process using the port or set a different `PORT` for the Express backend.
 
 ### A default login does not work
 
