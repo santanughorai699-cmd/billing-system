@@ -1,8 +1,7 @@
 const express = require('express');
-const { DatabaseSync } = require('node:sqlite');
+const { createClient } = require('@libsql/client');
 const crypto = require('crypto');
 const path = require('path');
-const fs = require('fs');
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -16,22 +15,31 @@ app.use((req, res, next) => {
   next();
 });
 
-const dataDir = process.env.DATA_DIR || __dirname;
-if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
-const dbPath = path.join(dataDir, 'billing.db');
-const db = new DatabaseSync(dbPath);
+const tursoUrl = (process.env.TURSO_DATABASE_URL || '').trim();
+const tursoToken = (process.env.TURSO_AUTH_TOKEN || '').trim();
+
+if (!tursoUrl || !tursoToken) {
+  console.error('CRITICAL: TURSO_DATABASE_URL or TURSO_AUTH_TOKEN is missing!');
+}
+
+const db = createClient({
+  url: tursoUrl || 'file:billing.db',
+  authToken: tursoToken || undefined,
+});
 
 const dbRun = async (sql, params = []) => {
-  const result = db.prepare(sql).run(...params);
-  return { lastID: Number(result.lastInsertRowid), changes: result.changes };
+  const result = await db.execute({ sql, args: params });
+  return { lastID: Number(result.lastInsertRowid || 0), changes: result.rowsAffected };
 };
 
 const dbGet = async (sql, params = []) => {
-  return db.prepare(sql).get(...params);
+  const result = await db.execute({ sql, args: params });
+  return result.rows[0] ? { ...result.rows[0] } : undefined;
 };
 
 const dbAll = async (sql, params = []) => {
-  return db.prepare(sql).all(...params);
+  const result = await db.execute({ sql, args: params });
+  return result.rows.map((r) => ({ ...r }));
 };
 
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
