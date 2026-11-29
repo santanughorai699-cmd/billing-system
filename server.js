@@ -16,7 +16,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Built-in Node.js SQLite Database (Render Persistent Disk thakle DATA_DIR use korbe)
 const dataDir = process.env.DATA_DIR || __dirname;
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 const dbPath = path.join(dataDir, 'billing.db');
@@ -35,7 +34,6 @@ const dbAll = async (sql, params = []) => {
   return db.prepare(sql).all(...params);
 };
 
-// Password Hashing
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
   const hash = crypto.scryptSync(password, salt, 64).toString('hex');
   return `${salt}:${hash}`;
@@ -48,7 +46,6 @@ function verifyPassword(password, stored) {
   return crypto.timingSafeEqual(Buffer.from(key, 'hex'), Buffer.from(hash, 'hex'));
 }
 
-// In-Memory Sessions & OTP Store
 const sessions = new Map();
 const otpStore = new Map();
 
@@ -84,7 +81,6 @@ function adminOnly(req, res, next) {
   next();
 }
 
-// Email Sender (Gmail SMTP via nodemailer OR Resend API OR Console Fallback)
 async function sendOtpEmail(toEmail, userName, otp) {
   const subject = `Kalyani Embroidery - Password Reset OTP: ${otp}`;
   const html = `
@@ -99,7 +95,6 @@ async function sendOtpEmail(toEmail, userName, otp) {
     </div>
   `;
 
-  // Option 1: Gmail SMTP (GMAIL_USER + GMAIL_APP_PASSWORD set thakle)
   if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
     const nodemailer = require('nodemailer');
     const transporter = nodemailer.createTransport({
@@ -118,7 +113,6 @@ async function sendOtpEmail(toEmail, userName, otp) {
     return;
   }
 
-  // Option 2: Resend API (RESEND_API_KEY set thakle)
   if (process.env.RESEND_API_KEY) {
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',
@@ -140,7 +134,6 @@ async function sendOtpEmail(toEmail, userName, otp) {
     return;
   }
 
-  // Fallback: Render Logs-e OTP print korbe
   console.log(`[OTP FALLBACK] User: ${userName} | Email: ${toEmail} | OTP: ${otp}`);
 }
 
@@ -172,7 +165,6 @@ async function logActivity({
   );
 }
 
-// Initialize Database Tables & Default Accounts
 async function initDb() {
   await dbRun(`
     CREATE TABLE IF NOT EXISTS users (
@@ -184,7 +176,6 @@ async function initDb() {
     )
   `);
 
-  // Purono DB thakle email column add kore nebe
   const userCols = await dbAll(`PRAGMA table_info(users)`);
   if (!userCols.some((c) => c.name === 'email')) {
     await dbRun(`ALTER TABLE users ADD COLUMN email TEXT DEFAULT ''`);
@@ -742,7 +733,6 @@ app.get('/api/work-stats', authMiddleware, adminOnly, async (req, res) => {
   `);
   res.json(rows);
 });
-
 
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
