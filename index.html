@@ -738,6 +738,7 @@ function ActionConfirmDialog({ theme, title, message, acceptLabel = 'Confirm', o
 
 function TextEntryDialog({ theme, title, label, initialValue = '', password = false, onSubmit, onCancel }) {
   const [value, setValue] = useState(initialValue);
+  const [shown, setShown] = useState(false);
   return (
     <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-sm">
       <form onSubmit={(event) => { event.preventDefault(); onSubmit(value); }} className={`app-dialog-enter w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl ${theme === 'dark' ? 'border-gray-700 bg-gray-800 text-white' : 'border-gray-200 bg-white text-gray-900'}`}>
@@ -747,7 +748,10 @@ function TextEntryDialog({ theme, title, label, initialValue = '', password = fa
           <h2 className="text-lg font-bold">{title}</h2>
           <label className="mt-4 block text-sm font-medium">
             {label}
-            <input autoFocus type={password ? 'password' : 'text'} required value={value} onChange={(event) => setValue(event.target.value)} className={`mt-2 w-full rounded-lg border px-3 py-2.5 outline-none focus:ring-2 focus:ring-blue-500 ${theme === 'dark' ? 'border-gray-600 bg-gray-700 text-white' : 'border-gray-300 bg-white text-gray-900'}`} />
+            <div className="relative mt-2">
+              <input autoFocus type={password && !shown ? 'password' : 'text'} minLength={password ? 2 : undefined} required value={value} onChange={(event) => setValue(event.target.value)} className={`w-full rounded-lg border px-3 py-2.5 outline-none focus:ring-2 focus:ring-blue-500 ${password ? 'pr-12' : ''} ${theme === 'dark' ? 'border-gray-600 bg-gray-700 text-white' : 'border-gray-300 bg-white text-gray-900'}`} />
+              {password && <PasswordToggle shown={shown} onToggle={() => setShown(!shown)} />}
+            </div>
           </label>
           <div className="mt-6 flex justify-end gap-3">
             <button type="button" onClick={onCancel} className={`rounded-lg border px-4 py-2 text-sm font-semibold ${theme === 'dark' ? 'border-gray-600 hover:bg-gray-700' : 'border-gray-300 hover:bg-gray-100'}`}>Cancel</button>
@@ -938,8 +942,8 @@ function ForgotPasswordScreen({ onBack }) {
       setError('OTP must be 6 digits');
       return;
     }
-    if (newPassword.length < 6) {
-      setError('Password must be at least 6 characters');
+    if (newPassword.length < 2) {
+      setError('Password must be at least 2 characters');
       return;
     }
     if (newPassword !== confirmPassword) {
@@ -1036,9 +1040,10 @@ function ForgotPasswordScreen({ onBack }) {
                 type={showPassword ? 'text' : 'password'}
                 value={newPassword}
                 required
+                minLength={2}
                 onChange={(e) => setNewPassword(e.target.value)}
                 autoComplete="new-password"
-                placeholder="Minimum 6 characters"
+                placeholder="Minimum 2 characters"
                 className="auth-input"
               />
               <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
@@ -1050,6 +1055,7 @@ function ForgotPasswordScreen({ onBack }) {
                 type={showPassword ? 'text' : 'password'}
                 value={confirmPassword}
                 required
+                minLength={2}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 autoComplete="new-password"
                 placeholder="Re-enter new password"
@@ -1199,6 +1205,7 @@ function UserManager({ request, currentUserId, theme, cardClass }) {
   const [error, setError]   = useState('');
   const [notice, setNotice] = useState('');
   const [form, setForm]     = useState({ password: '', name: '', email: '' });
+  const [showCreatePassword, setShowCreatePassword] = useState(false);
   const [confirmation, setConfirmation] = useState(null);
   const [textPrompt, setTextPrompt] = useState(null);
 
@@ -1229,12 +1236,17 @@ function UserManager({ request, currentUserId, theme, cardClass }) {
       setError('Please enter a valid email address');
       return;
     }
+    if (form.password.length < 2) {
+      setError('Password must be at least 2 characters');
+      return;
+    }
 
     confirmAction('Add a new employee?', `A new employee account will be created for ${form.name}.`, async () => {
       try {
         const created = await request('/api/users', { method: 'POST', body: form });
         setNotice(`Employee "${created.name}" created. Login ID: "${created.user_id}".`);
         setForm({ password: '', name: '', email: '' });
+        setShowCreatePassword(false);
         load();
       } catch (err) { setError(err.message); }
     }, 'Create Employee');
@@ -1258,8 +1270,8 @@ function UserManager({ request, currentUserId, theme, cardClass }) {
       password: true,
       onSubmit: (password) => {
         setTextPrompt(null);
-        if (password.length < 6) {
-          setError('Password must be at least 6 characters');
+        if (password.length < 2) {
+          setError('Password must be at least 2 characters');
           return;
         }
         confirmAction('Change this password?', `The new password will be saved for "${id}".`, async () => {
@@ -1320,8 +1332,11 @@ function UserManager({ request, currentUserId, theme, cardClass }) {
           onChange={(e) => setForm({ ...form, name: e.target.value.replace(/[^a-zA-Z\s]/g, '') })} className={inputClass} />
         <input type="email" placeholder="Email Address (for OTP)" required value={form.email}
           onChange={(e) => setForm({ ...form, email: e.target.value })} className={inputClass} />
-        <input type="password" placeholder="Password (6+ characters)" required minLength="6" value={form.password}
-          onChange={(e) => setForm({ ...form, password: e.target.value })} className={inputClass} />
+        <div className="relative">
+          <input type={showCreatePassword ? 'text' : 'password'} placeholder="Password (minimum 2 characters)" required minLength={2} autoComplete="new-password" value={form.password}
+            onChange={(e) => setForm({ ...form, password: e.target.value })} className={`${inputClass} w-full pr-12`} />
+          <PasswordToggle shown={showCreatePassword} onToggle={() => setShowCreatePassword(!showCreatePassword)} />
+        </div>
         <button type="submit"
           className="col-span-1 sm:col-span-2 md:col-span-3 px-4 py-2 bg-green-600 text-white rounded hover:bg-green-700 font-medium">
           + Add Employee
@@ -1432,7 +1447,8 @@ function BillingDashboard({ session, onLogout }) {
   const itemPickerRef = useRef(null);
   const measurementPickerRef = useRef(null);
   const itemOptions = ['Blouse', 'Churider', 'Pant', 'Lehenga', 'Sari'];
-  const measurementFields = ['ঝুল', 'ছাতি', 'পে', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'সামনে', 'পিছনে (কছ)'];
+  const legacyCombinedMeasurementField = 'পিছনে (কছ)';
+  const measurementFields = ['ঝুল', 'ছাতি', 'পে', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'সামনে', 'পিছনে', 'কছ'];
 
   const parseItemSummary = (summary) => {
     const current = Object.fromEntries(itemOptions.map((item) => [item, 0]));
@@ -1946,7 +1962,10 @@ function BillingDashboard({ session, onLogout }) {
     setFormData({
       name: bill.name, phone: phoneWithoutCode, billNo: bill.billNo || '',
       item: bill.item, deliveryDate: bill.delivery_date ? formatDateDDMMYY(bill.delivery_date) : '',
-      measurements: Object.fromEntries(measurementFields.map((field) => [field, bill.measurements?.[field] || ''])),
+      measurements: {
+        ...Object.fromEntries(measurementFields.map((field) => [field, bill.measurements?.[field] || ''])),
+        ...(bill.measurements || {}),
+      },
       amount: bill.amount.toString(), down: bill.down.toString(),
     });
     setShowForm(true);
@@ -2377,6 +2396,12 @@ function BillingDashboard({ session, onLogout }) {
                   </span>
                 </div>
               ))}
+              {measurementBill.measurements?.[legacyCombinedMeasurementField] && (
+                <div className={`flex justify-between gap-2 rounded border px-3 py-2 ${theme === 'dark' ? 'border-gray-700 bg-gray-700/60' : 'border-gray-200 bg-gray-50'}`}>
+                  <span>{legacyCombinedMeasurementField} (পুরোনো)</span>
+                  <span className="font-semibold">{measurementBill.measurements[legacyCombinedMeasurementField]}″</span>
+                </div>
+              )}
             </div>
           </div>
         </div>
