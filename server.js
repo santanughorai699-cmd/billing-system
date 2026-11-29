@@ -217,6 +217,27 @@ async function initDb() {
     )
   `);
 
+  const billCols = await dbAll(`PRAGMA table_info(bills)`);
+  const missingBillCols = [
+    ['delivery_alert_accepted', 'INTEGER DEFAULT 0'],
+    ['delivery_remind_on', "TEXT DEFAULT ''"],
+    ['created_by', "TEXT DEFAULT ''"],
+    ['created_by_name', "TEXT DEFAULT ''"],
+    ['work_completed_by', "TEXT DEFAULT ''"],
+    ['work_completed_by_name', "TEXT DEFAULT ''"],
+    ['work_completed_at', "TEXT DEFAULT ''"],
+    ['work_change_requested_by', "TEXT DEFAULT ''"],
+    ['work_change_requested_by_name', "TEXT DEFAULT ''"],
+    ['work_change_requested_to', "TEXT DEFAULT ''"],
+    ['work_change_requested_to_name', "TEXT DEFAULT ''"],
+    ['work_change_requested_at', "TEXT DEFAULT ''"],
+  ];
+  for (const [colName, colDef] of missingBillCols) {
+    if (!billCols.some((c) => c.name === colName)) {
+      await dbRun(`ALTER TABLE bills ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
+
   await dbRun(`
     CREATE TABLE IF NOT EXISTS work_activity (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
