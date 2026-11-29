@@ -253,6 +253,24 @@ async function initDb() {
     )
   `);
 
+  const activityCols = await dbAll(`PRAGMA table_info(work_activity)`);
+  const missingActivityCols = [
+    ['event_type', "TEXT DEFAULT ''"],
+    ['actor_id', "TEXT DEFAULT ''"],
+    ['actor_name', "TEXT DEFAULT ''"],
+    ['bill_id', 'INTEGER'],
+    ['bill_no', "TEXT DEFAULT ''"],
+    ['customer_name', "TEXT DEFAULT ''"],
+    ['previous_worker_name', "TEXT DEFAULT ''"],
+    ['target_worker_name', "TEXT DEFAULT ''"],
+    ['created_at', "TEXT DEFAULT ''"],
+  ];
+  for (const [colName, colDef] of missingActivityCols) {
+    if (!activityCols.some((c) => c.name === colName)) {
+      await dbRun(`ALTER TABLE work_activity ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
+
   const adminExists = await dbGet('SELECT user_id FROM users WHERE user_id = ?', ['samaresh']);
   if (!adminExists) {
     await dbRun(
