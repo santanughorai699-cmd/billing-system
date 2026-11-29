@@ -233,24 +233,23 @@ async function initDb() {
     )
   `);
 
-  const adminExists = await dbGet('SELECT user_id FROM users WHERE user_id = ?', ['admin']);
+  const adminExists = await dbGet('SELECT user_id FROM users WHERE user_id = ?', ['samaresh']);
   if (!adminExists) {
     await dbRun(
       'INSERT INTO users (user_id, name, password, role, email) VALUES (?, ?, ?, ?, ?)',
-      ['admin', 'Admin', hashPassword('admin123'), 'admin', '']
+      ['samaresh', 'Samaresh', hashPassword('s1'), 'admin', '']
     );
   }
 
-  const empExists = await dbGet('SELECT user_id FROM users WHERE user_id = ?', ['employee']);
+  const empExists = await dbGet('SELECT user_id FROM users WHERE user_id = ?', ['bimal']);
   if (!empExists) {
     await dbRun(
       'INSERT INTO users (user_id, name, password, role, email) VALUES (?, ?, ?, ?, ?)',
-      ['employee', 'Employee', hashPassword('emp123'), 'employee', '']
+      ['bimal', 'Bimal', hashPassword('b1'), 'employee', '']
     );
   }
 }
 
-// --- AUTH ROUTES ---
 app.post('/api/login', async (req, res) => {
   try {
     const userId = String(req.body.user_id || '').trim().toLowerCase();
@@ -325,7 +324,6 @@ app.post('/api/forgot-password/reset', async (req, res) => {
   }
 });
 
-// --- USER ROUTES ---
 app.get('/api/users', authMiddleware, adminOnly, async (req, res) => {
   const users = await dbAll('SELECT user_id, name, role, email FROM users ORDER BY rowid ASC');
   res.json(users);
@@ -432,7 +430,6 @@ app.delete('/api/users/:id', authMiddleware, adminOnly, async (req, res) => {
   res.json({ ok: true });
 });
 
-// --- BILLS ROUTES ---
 function parseBillRow(row) {
   if (!row) return null;
   let measurements = {};
@@ -536,7 +533,6 @@ app.delete('/api/bills/:id', authMiddleware, adminOnly, async (req, res) => {
   res.json({ ok: true });
 });
 
-// --- DELIVERY REMINDER & WORK TRACKING ---
 app.post('/api/bills/:id/delivery-alert/accept', authMiddleware, async (req, res) => {
   const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [req.params.id]);
   if (!bill) return res.status(404).json({ detail: 'Bill not found' });
@@ -747,7 +743,7 @@ app.get('/api/work-stats', authMiddleware, adminOnly, async (req, res) => {
   res.json(rows);
 });
 
-// Serve index.html
+
 app.get('*', (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
