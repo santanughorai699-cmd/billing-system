@@ -295,8 +295,8 @@ app.post('/api/forgot-password/reset', async (req, res) => {
     const otp = String(req.body.otp || '').trim();
     const password = String(req.body.password || '');
 
-    if (password.length < 6) {
-      return res.status(400).json({ detail: 'Password must be at least 6 characters' });
+    if (password.length < 2) {
+      return res.status(400).json({ detail: 'Password must be at least 2 characters' });
     }
 
     const user = await dbGet('SELECT * FROM users WHERE LOWER(user_id) = ?', [userId]);
@@ -331,8 +331,8 @@ app.post('/api/users', authMiddleware, adminOnly, async (req, res) => {
     const email = String(req.body.email || '').trim().toLowerCase();
     const password = String(req.body.password || '');
 
-    if (!name || password.length < 6) {
-      return res.status(400).json({ detail: 'Valid name and 6+ char password required' });
+    if (!name || password.length < 2) {
+      return res.status(400).json({ detail: 'Valid name and 2+ char password required' });
     }
 
     let baseId = name.toLowerCase().replace(/[^a-z]/g, '').slice(0, 16) || 'staff';
@@ -377,7 +377,7 @@ app.put('/api/users/:id', authMiddleware, adminOnly, async (req, res) => {
 
 app.put('/api/users/:id/password', authMiddleware, adminOnly, async (req, res) => {
   const password = String(req.body.password || '');
-  if (password.length < 6) return res.status(400).json({ detail: 'Password must be 6+ characters' });
+  if (password.length < 2) return res.status(400).json({ detail: 'Password must be at least 2 characters' });
   await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [hashPassword(password), req.params.id]);
   await logActivity({
     event_type: 'user_password_updated',
@@ -734,7 +734,7 @@ app.get('/api/work-stats', authMiddleware, adminOnly, async (req, res) => {
   res.json(rows);
 });
 
-app.get('*', (req, res) => {
+app.get(/.*/, (req, res) => {
   res.sendFile(path.join(__dirname, 'index.html'));
 });
 
