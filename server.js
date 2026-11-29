@@ -1,5 +1,5 @@
 const express = require('express');
-const sqlite3 = require('sqlite3').verbose();
+const { DatabaseSync } = require('node:sqlite');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
@@ -16,35 +16,24 @@ app.use((req, res, next) => {
   next();
 });
 
-// SQLite Database Setup (Render Persistent Disk thakle DATA_DIR use korbe)
+// Built-in Node.js SQLite Database (Render Persistent Disk thakle DATA_DIR use korbe)
 const dataDir = process.env.DATA_DIR || __dirname;
 if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
 const dbPath = path.join(dataDir, 'billing.db');
-const db = new sqlite3.Database(dbPath);
+const db = new DatabaseSync(dbPath);
 
-const dbRun = (sql, params = []) =>
-  new Promise((resolve, reject) => {
-    db.run(sql, params, function (err) {
-      if (err) reject(err);
-      else resolve(this);
-    });
-  });
+const dbRun = async (sql, params = []) => {
+  const result = db.prepare(sql).run(...params);
+  return { lastID: Number(result.lastInsertRowid), changes: result.changes };
+};
 
-const dbGet = (sql, params = []) =>
-  new Promise((resolve, reject) => {
-    db.get(sql, params, (err, row) => {
-      if (err) reject(err);
-      else resolve(row);
-    });
-  });
+const dbGet = async (sql, params = []) => {
+  return db.prepare(sql).get(...params);
+};
 
-const dbAll = (sql, params = []) =>
-  new Promise((resolve, reject) => {
-    db.all(sql, params, (err, rows) => {
-      if (err) reject(err);
-      else resolve(rows);
-    });
-  });
+const dbAll = async (sql, params = []) => {
+  return db.prepare(sql).all(...params);
+};
 
 // Password Hashing
 function hashPassword(password, salt = crypto.randomBytes(16).toString('hex')) {
