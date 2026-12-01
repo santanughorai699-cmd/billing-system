@@ -1,6 +1,11 @@
 'use strict';
 
-
+/*
+ * Kalyani Embroidery - Bill Management API
+ *
+ * Secrets are read only from environment variables. Nothing secret is ever
+ * sent to the browser. See .env.example for the full list.
+ */
 
 const path = require('path');
 const crypto = require('crypto');
@@ -20,6 +25,7 @@ function requiredSecret(name, minLength) {
   return value;
 }
 
+// Used for HMAC of email OTPs and internal signing. Keep it stable.
 const APP_SECRET = requiredSecret('APP_SECRET', 32);
 
 const MINUTE = 60 * 1000;
@@ -31,7 +37,9 @@ const MIN_PASSWORD = 8;
 const MAX_PASSWORD = 128;
 
 const LIMITS = {
+  // Wrong password for an account: 5 failures in 15 min -> locked for 10 min.
   account: { max: 5, windowMs: 15 * MINUTE, blockMs: 10 * MINUTE },
+  // All failures from one IP. High on purpose: shop staff often share one NAT IP.
   ip: { max: 100, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE },
   otpSend: { max: 5, windowMs: 60 * MINUTE, blockMs: 60 * MINUTE },
   otpSendIp: { max: 30, windowMs: 60 * MINUTE, blockMs: 60 * MINUTE },
@@ -120,7 +128,7 @@ const ACTIVITY_COLUMNS = [
   ['target_worker_name', "TEXT DEFAULT ''"],
 ];
 
-let DUMMY_HASH = null; 
+let DUMMY_HASH = null; // used to equalise timing for unknown user IDs
 
 async function initDb() {
   await dbRun(`CREATE TABLE IF NOT EXISTS users (
@@ -147,6 +155,11 @@ async function initDb() {
   )`);
   await ensureColumns('work_activity', ACTIVITY_COLUMNS);
 
+  const existingSessionCols = new Set((await dbAll('PRAGMA table_info(sessions)')).map((c) => c.name));
+  if (existingSessionCols.size > 0 && (!existingSessionCols.has('token_hash') || !existingSessionCols.has('expires_at'))) {
+    await dbRun('DROP TABLE sessions');
+    console.log('[MIGRATE] Recreated legacy sessions table with token_hash and expires_at.');
+  }
   await dbRun(`CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -206,6 +219,7 @@ async function backfillTrackingCodes() {
   );
 }
 
+// Older versions could store plaintext passwords. Hash them in place so the DB holds no plaintext.
 async function migrateLegacyPasswords() {
   const rows = await dbAll('SELECT user_id, password FROM users');
   for (const row of rows) {
@@ -217,6 +231,7 @@ async function migrateLegacyPasswords() {
   }
 }
 
+// Seeds the first admin only when the users table is empty. Deleting an account never re-creates it.
 async function seedInitialAdmin() {
   const count = Number((await dbGet('SELECT COUNT(*) AS n FROM users')).n);
   if (count > 0) return;
@@ -445,6 +460,7 @@ async function logActivity({
 }
 
 async function sendOtpEmail(toEmail, userName, otp) {
+  // The OTP is kept out of the subject line, since subjects show on lock screens.
   const subject = 'Kalyani Embroidery - Password reset code';
   const html = `
     <div style="font-family:sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e4d5bf;border-radius:12px;">
@@ -491,6 +507,7 @@ async function sendOtpEmail(toEmail, userName, otp) {
   }
 
   if (!IS_PROD) {
+    // Development only. The OTP is never logged in production.
     console.log(`[DEV OTP] ${userName} <${toEmail}> : ${otp}  (no email provider configured)`);
     return;
   }
@@ -508,10 +525,12 @@ app.use((req, res, next) => {
 
 const CSP = [
   "default-src 'self'",
+  // 'unsafe-inline' and 'unsafe-eval' are needed by the in-browser Babel and Tailwind CDN.
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.tailwindcss.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob:",
+  // connect-src 'self' is the key control: a session-replay script cannot send recordings to a third-party server.
   "connect-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
@@ -530,6 +549,7 @@ app.use((req, res, next) => {
   next();
 });
 
+// Only explicitly listed origins may call the API cross-origin. The app itself is same-origin.
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 app.use('/api', (req, res, next) => {
   const origin = req.headers.origin;
@@ -571,13 +591,6 @@ const authRequired = ah(async (req, res, next) => {
 function adminOnly(req, res, next) {
   if (!req.user || req.user.role !== 'admin') {
     return res.status(403).json({ detail: 'Admin access required.' });
-  }
-  next();
-}
-
-function businessEditorOrAdmin(req, res, next) {
-  if (!req.user || !sec.canEditAllBusinessData(req.user.role)) {
-    return res.status(403).json({ detail: 'Edit access required.' });
   }
   next();
 }
@@ -726,12 +739,14 @@ app.post('/api/forgot-password/send', ah(async (req, res) => {
            created_at = excluded.created_at`,
         [user.user_id, sec.hashOtp(APP_SECRET, user.user_id, otp), now + OTP_TTL_MS, now]
       );
+      // Not awaited, so the response time does not reveal whether the account exists.
       sendOtpEmail(user.email, user.name, otp).catch((err) =>
         console.error('[OTP] email send failed:', err.message)
       );
     }
   }
 
+  // Same answer whether or not the account exists.
   res.json({ message: GENERIC_OTP_MESSAGE });
 }));
 
@@ -770,6 +785,7 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
     return res.status(400).json({ detail: GENERIC_OTP_INVALID });
   }
 
+  // OTP is single-use. Changing the password signs out every existing session.
   await dbRun('DELETE FROM otp_codes WHERE user_id = ?', [user.user_id]);
   await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
     await sec.hashPassword(password),
@@ -777,7 +793,7 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
   ]);
   await revokeSessions(user.user_id);
   await clearFailures(`otp-verify:${user.user_id}`);
-  await clearFailures(`acct:${user.user_id}`); 
+  await clearFailures(`acct:${user.user_id}`); // proved inbox ownership, so lift the login lock
   res.json({ message: 'Password reset successfully! You can now sign in.' });
 }));
 
@@ -795,8 +811,7 @@ app.post('/api/users', authRequired, adminOnly, ah(async (req, res) => {
   const name = String(req.body.name ?? '').trim();
   const email = String(req.body.email ?? '').trim().toLowerCase();
   const password = String(req.body.password ?? '');
-  const role = req.body.role ?? 'employee';
-  if (!sec.isValidBusinessRole(role)) return res.status(400).json({ detail: 'Invalid business role' });
+  const role = req.body.role === 'admin' ? 'admin' : 'employee';
   const designation = String(req.body.designation ?? '').trim().slice(0, 80);
   const phoneDigits = String(req.body.phone ?? '').replace(/\D/g, '').replace(/^91(?=[0-9]{10}$)/, '');
 
@@ -830,8 +845,7 @@ app.put('/api/users/:id', authRequired, adminOnly, ah(async (req, res) => {
   if (target.user_id === req.user.user_id) {
     return res.status(400).json({ detail: "You can't change your own role" });
   }
-  const role = req.body.role ?? 'employee';
-  if (!sec.isValidBusinessRole(role)) return res.status(400).json({ detail: 'Invalid business role' });
+  const role = req.body.role === 'admin' ? 'admin' : 'employee';
   await dbRun('UPDATE users SET role = ? WHERE user_id = ?', [role, target.user_id]);
   if (role !== target.role) await revokeSessions(target.user_id);
   await logActivity({
@@ -872,6 +886,8 @@ app.put('/api/users/:id/email', authRequired, ah(async (req, res) => {
   const target = await dbGet('SELECT user_id, password FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
 
+  // Changing your own email needs your current password. Otherwise a hijacked session could
+  // point the account at an attacker's inbox and then reset the password.
   if (isSelf) {
     const ok = await sec.verifyPassword(String(req.body.currentPassword ?? ''), target.password);
     if (!ok) return res.status(403).json({ detail: 'Current password is incorrect' });
@@ -1001,7 +1017,7 @@ app.put('/api/bills/:id', authRequired, ah(async (req, res) => {
   res.json(parseBillRow(updated));
 }));
 
-app.delete('/api/bills/:id', authRequired, businessEditorOrAdmin, ah(async (req, res) => {
+app.delete('/api/bills/:id', authRequired, adminOnly, ah(async (req, res) => {
   const existing = await dbGet('SELECT * FROM bills WHERE id = ?', [req.params.id]);
   if (!existing) return res.status(404).json({ detail: 'Bill not found' });
   await dbRun('DELETE FROM bills WHERE id = ?', [existing.id]);
@@ -1058,9 +1074,7 @@ app.post('/api/bills/:id/work-complete', authRequired, ah(async (req, res) => {
     return res.status(409).json({ detail: 'This job is already marked as completed.' });
   }
 
-  const requestedId = sec.canEditAllBusinessData(req.user.role) && req.body.workerId
-    ? String(req.body.workerId)
-    : req.user.user_id;
+  const requestedId = req.user.role === 'admin' && req.body.workerId ? String(req.body.workerId) : req.user.user_id;
   const worker = await dbGet('SELECT user_id, name FROM users WHERE user_id = ?', [requestedId]);
   if (!worker) return res.status(404).json({ detail: 'Employee not found' });
 
@@ -1111,7 +1125,7 @@ app.put('/api/bills/:id/work-status', authRequired, ah(async (req, res) => {
     if (!worker) return res.status(404).json({ detail: 'Employee not found' });
     assignedId = worker.user_id;
     assignedName = worker.name;
-  } else if (nextStatus === 'in_progress' && !sec.canEditAllBusinessData(req.user.role)) {
+  } else if (nextStatus === 'in_progress' && req.user.role !== 'admin') {
     assignedId = req.user.user_id;
     assignedName = req.user.name;
   }
@@ -1152,7 +1166,7 @@ app.post('/api/bills/:id/ready-whatsapp-sent', authRequired, ah(async (req, res)
   res.json({ ok: true, ready_whatsapp_sent: 1 });
 }));
 
-app.put('/api/bills/:id/work-complete', authRequired, businessEditorOrAdmin, ah(async (req, res) => {
+app.put('/api/bills/:id/work-complete', authRequired, adminOnly, ah(async (req, res) => {
   const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [req.params.id]);
   if (!bill) return res.status(404).json({ detail: 'Bill not found' });
   const worker = await dbGet('SELECT user_id, name FROM users WHERE user_id = ?', [String(req.body.workerId ?? '')]);
@@ -1238,7 +1252,7 @@ app.get('/api/work-change-requests', authRequired, ah(async (req, res) => {
   const visible = rows.filter(
     (r) =>
       r.work_change_requested_by !== req.user.user_id &&
-      (sec.canEditAllBusinessData(req.user.role) || r.work_completed_by === req.user.user_id)
+      (req.user.role === 'admin' || r.work_completed_by === req.user.user_id)
   );
   res.json(visible);
 }));
@@ -1249,11 +1263,12 @@ app.post('/api/bills/:id/work-change-response', authRequired, ah(async (req, res
     return res.status(404).json({ detail: 'No pending change request' });
   }
 
-  const canEditAllBusinessData = sec.canEditAllBusinessData(req.user.role);
-  if (!canEditAllBusinessData && bill.work_completed_by !== req.user.user_id) {
+  const isAdmin = req.user.role === 'admin';
+  // Only the current employee or an admin may answer. The requester may not approve their own request.
+  if (!isAdmin && bill.work_completed_by !== req.user.user_id) {
     return res.status(403).json({ detail: 'Only the current employee or an admin can respond to this request' });
   }
-  if (!canEditAllBusinessData && bill.work_change_requested_by === req.user.user_id) {
+  if (!isAdmin && bill.work_change_requested_by === req.user.user_id) {
     return res.status(403).json({ detail: 'You cannot approve your own request' });
   }
 
@@ -1295,7 +1310,7 @@ app.get('/api/work-activity', authRequired, ah(async (req, res) => {
   res.json(rows);
 }));
 
-app.get('/api/work-stats', authRequired, businessEditorOrAdmin, ah(async (req, res) => {
+app.get('/api/work-stats', authRequired, adminOnly, ah(async (req, res) => {
   const rows = await dbAll(`
     SELECT
       date(b.work_completed_at, '+5 hours', '+30 minutes') AS work_date,
@@ -1312,6 +1327,7 @@ app.get('/api/work-stats', authRequired, businessEditorOrAdmin, ah(async (req, r
   res.json(rows);
 }));
 
+// Public customer tracking endpoint (no login required, exact Bill No + Unique Code match, rate-limited).
 app.post('/api/public/track', ah(async (req, res) => {
   const ip = clientIp(req);
   const ipKey = `track-ip:${ip}`;
@@ -1365,6 +1381,7 @@ app.post('/api/public/track', ah(async (req, res) => {
   });
 }));
 
+// Unknown API paths get JSON 404 instead of the HTML page.
 app.use('/api', (req, res) => res.status(404).json({ detail: 'Not found' }));
 
 app.get(/.*/, (req, res) => {
