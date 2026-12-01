@@ -526,7 +526,7 @@ app.use((req, res, next) => {
 const CSP = [
   "default-src 'self'",
   // 'unsafe-inline' and 'unsafe-eval' are needed by the in-browser Babel and Tailwind CDN.
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.tailwindcss.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob:",
