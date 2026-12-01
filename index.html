@@ -340,7 +340,7 @@ function DisclaimerFooter({ theme }) {
       <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
         <span><strong>© 2026 Kalyani Embroidery</strong></span>
         <span>|</span>
-        <span>Developed by <strong>Santanu Ghorai</strong> (<a href="mailto:stgpvtltd00@gmail.com" className="text-violet-600 hover:underline">stgpvtltd00@gmail.com</a>)</span>
+        <span>Developed by <strong>Santanu Ghorai</strong> (<a href="mailto:santanughorai699@gmail.com" className="text-violet-600 hover:underline">santanughorai699@gmail.com</a>)</span>
         <span>|</span>
         <button type="button" onClick={() => setOpen(!open)} className="text-violet-600 hover:underline">
           {open ? 'Hide Disclaimer' : 'Disclaimer'}
@@ -791,8 +791,7 @@ function LoginScreen({ onLogin, onOpenTrack }) {
 }
 
 /* ---------------- Refrens-style Add New User Modal ---------------- */
-function AddNewUserModal({ theme, onClose, onCreated, request, currentRole }) {
-  const isOwner = currentRole === 'owner';
+function AddNewUserModal({ theme, onClose, onCreated, request }) {
   const isDark = theme === 'dark';
   const [form, setForm] = useState({
     name: '',
@@ -921,7 +920,7 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole }) {
               className="ref-input"
             >
               <option value="employee">Employee — Create/Edit Bills & Mark Work Complete</option>
-              {isOwner && <option value="admin">Admin — Limited Management & Work Reports</option>}
+              <option value="admin">Admin — Full Access (Manage Users, Delete Bills, Work Reports)</option>
             </select>
           </div>
 
@@ -960,7 +959,7 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole }) {
 }
 
 /* ---------------- Team / Users Section ---------------- */
-function TeamManagementView({ request, currentUserId, currentRole, theme }) {
+function TeamManagementView({ request, currentUserId, theme }) {
   const isDark = theme === 'dark';
   const [users, setUsers] = useState([]);
   const [search, setSearch] = useState('');
@@ -1114,24 +1113,18 @@ function TeamManagementView({ request, currentUserId, currentRole, theme }) {
                     {u.phone && <div className="font-mono opacity-65">+91 {u.phone}</div>}
                   </td>
                   <td className="px-5 py-3.5">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${u.role === 'owner' ? 'bg-amber-100 text-amber-800' : u.role === 'admin' ? 'bg-violet-100 text-violet-700' : 'bg-sky-100 text-sky-700'}`}>
-                      {u.role === 'owner' ? 'Owner Admin' : u.role === 'admin' ? 'Admin' : 'Employee'}
+                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${u.role === 'admin' ? 'bg-violet-100 text-violet-700' : 'bg-sky-100 text-sky-700'}`}>
+                      {u.role === 'admin' ? 'Admin' : 'Employee'}
                     </span>
                   </td>
                   <td className="px-5 py-3.5">
                     <div className="flex flex-wrap gap-1.5">
-                      {((currentRole === 'owner') || u.role === 'employee') && (
-                        <>
-                          <button type="button" onClick={() => resetPassword(u.user_id)} disabled={u.role === 'owner'} className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100 disabled:opacity-40">Reset Pass</button>
-                          <button type="button" onClick={() => updateEmail(u.user_id)} disabled={u.role === 'owner'} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100 disabled:opacity-40">Email</button>
-                          {currentRole === 'owner' && (
-                            <button type="button" onClick={() => toggleRole(u.user_id, u.role === 'admin' ? 'employee' : 'admin')} disabled={u.user_id === currentUserId || u.role === 'owner'} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-40">
-                              Make {u.role === 'admin' ? 'Employee' : 'Admin'}
-                            </button>
-                          )}
-                          <button type="button" onClick={() => removeUser(u.user_id)} disabled={u.user_id === currentUserId || u.role === 'owner'} className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40">Delete</button>
-                        </>
-                      )}
+                      <button type="button" onClick={() => resetPassword(u.user_id)} className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset Pass</button>
+                      <button type="button" onClick={() => updateEmail(u.user_id)} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100">Email</button>
+                      <button type="button" onClick={() => toggleRole(u.user_id, u.role === 'admin' ? 'employee' : 'admin')} disabled={u.user_id === currentUserId} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-40">
+                        Make {u.role === 'admin' ? 'Employee' : 'Admin'}
+                      </button>
+                      <button type="button" onClick={() => removeUser(u.user_id)} disabled={u.user_id === currentUserId} className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40">Delete</button>
                     </div>
                   </td>
                 </tr>
@@ -1145,7 +1138,6 @@ function TeamManagementView({ request, currentUserId, currentRole, theme }) {
         <AddNewUserModal
           theme={theme}
           request={request}
-        currentRole={currentRole}
           onClose={() => setShowAddModal(false)}
           onCreated={(created) => {
             setShowAddModal(false);
@@ -1599,8 +1591,7 @@ function SettingsView({
 /* ---------------- Main Billing Dashboard (Refrens SaaS Layout) ---------------- */
 function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onOpenTrack }) {
   const { token, user } = session;
-  const isOwner = user.role === 'owner';
-  const isAdmin = user.role === 'admin' || isOwner;
+  const isAdmin = user.role === 'admin';
 
   const [activeNav, setActiveNav] = useState('bills'); // 'bills' | 'team' | 'stats' | 'settings'
   const [billTab, setBillTab] = useState('all'); // 'all' | 'received' | 'in_progress' | 'completed' | 'due'
@@ -2408,19 +2399,19 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h1 className="text-xl font-bold">Bills & Orders</h1>
-                  <div className="mt-2 flex flex-wrap gap-5 border-b border-gray-200/70 text-sm">
+                  <div className="mt-2.5 flex items-center gap-3 overflow-x-auto border-b border-gray-200/70 pb-0.5 text-xs whitespace-nowrap sm:gap-5 sm:text-sm">
                     {[
                       { id: 'all', label: `All (${bills.length})` },
-                      { id: 'received', label: 'Order Received' },
+                      { id: 'received', label: 'Received' },
                       { id: 'in_progress', label: 'In Progress' },
-                      { id: 'completed', label: `Completed (${completedCount})` },
-                      { id: 'due', label: 'Pending Due' },
+                      { id: 'completed', label: `Done (${completedCount})` },
+                      { id: 'due', label: 'Due' },
                     ].map((t) => (
                       <button
                         key={t.id}
                         type="button"
                         onClick={() => setBillTab(t.id)}
-                        className={`pb-2 text-xs font-semibold transition sm:text-sm ${
+                        className={`shrink-0 pb-2 font-semibold transition ${
                           billTab === t.id
                             ? 'border-b-2 border-violet-600 text-violet-600'
                             : 'opacity-60 hover:opacity-100'
@@ -2490,19 +2481,19 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 )}
               </div>
 
-              {/* KPI Summary Strip */}
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                <div className={`rounded-xl border p-4 ${cardBg}`}>
-                  <p className="text-xs font-medium opacity-65">Showing Bills</p>
-                  <p className="mt-1 text-2xl font-bold">{filteredBills.length}</p>
+              {/* KPI Summary Strip: compact 3-col on mobile, spacious on desktop */}
+              <div className="grid grid-cols-3 gap-2 sm:gap-3">
+                <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
+                  <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Bills</p>
+                  <p className="mt-0.5 text-sm font-bold sm:mt-1 sm:text-2xl">{filteredBills.length}</p>
                 </div>
-                <div className={`rounded-xl border p-4 ${cardBg}`}>
-                  <p className="text-xs font-medium opacity-65">Total Amount</p>
-                  <p className="mt-1 text-2xl font-bold text-violet-600">₹{totalAmount}</p>
+                <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
+                  <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Total</p>
+                  <p className="mt-0.5 truncate text-sm font-bold text-violet-600 sm:mt-1 sm:text-2xl">₹{totalAmount}</p>
                 </div>
-                <div className={`rounded-xl border p-4 ${cardBg}`}>
-                  <p className="text-xs font-medium opacity-65">Pending Due</p>
-                  <p className="mt-1 text-2xl font-bold text-rose-600">₹{totalPending}</p>
+                <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
+                  <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Due</p>
+                  <p className="mt-0.5 truncate text-sm font-bold text-rose-600 sm:mt-1 sm:text-2xl">₹{totalPending}</p>
                 </div>
               </div>
 
@@ -2512,14 +2503,14 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                   <table className="w-full text-left text-xs whitespace-nowrap sm:text-sm">
                     <thead className={isDark ? 'bg-gray-900/70 text-gray-300' : 'bg-gray-50 text-gray-600'}>
                       <tr>
-                        <th className="px-4 py-3 font-semibold">Customer</th>
-                        <th className="px-4 py-3 font-semibold">Phone</th>
-                        <th className="px-4 py-3 font-semibold">Bill No & Code</th>
-                        <th className="px-4 py-3 font-semibold">Item</th>
-                        <th className="px-4 py-3 font-semibold">Billing</th>
-                        <th className="px-4 py-3 font-semibold">Delivery</th>
-                        <th className="px-4 py-3 font-semibold">Work Status</th>
-                        <th className="px-4 py-3 font-semibold">Actions</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Customer</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Phone</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Bill & Code</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Item</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Billing</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Delivery</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Status</th>
+                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Actions</th>
                       </tr>
                     </thead>
                     <tbody className={`divide-y ${isDark ? 'divide-gray-800' : 'divide-gray-100'}`}>
@@ -2620,7 +2611,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           )}
 
           {activeNav === 'team' && isAdmin && (
-            <TeamManagementView request={request} currentUserId={user.user_id} currentRole={user.role} theme={theme} />
+            <TeamManagementView request={request} currentUserId={user.user_id} theme={theme} />
           )}
 
           {activeNav === 'stats' && isAdmin && (
@@ -2653,7 +2644,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                         <tr key={`${entry.work_date}-${entry.worker_id}`}>
                           <td className="px-5 py-3 font-mono text-xs">{entry.work_date}</td>
                           <td className="px-5 py-3 font-semibold">{entry.worker_name}</td>
-                          <td className="px-5 py-3 text-xs">{entry.worker_role === 'owner' ? 'Owner Admin' : entry.worker_role === 'admin' ? 'Admin' : 'Employee'}</td>
+                          <td className="px-5 py-3 text-xs">{entry.worker_role === 'admin' ? 'Admin' : 'Employee'}</td>
                           <td className="px-5 py-3 text-right font-bold text-violet-600">{entry.job_count}</td>
                         </tr>
                       ))}
