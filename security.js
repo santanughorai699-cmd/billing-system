@@ -27,6 +27,22 @@ function sha256(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
+function isValidBusinessRole(role) {
+  return role === 'employee' || role === 'admin' || role === 'owner';
+}
+
+function isOwnerRole(role) {
+  return role === 'owner';
+}
+
+function isAdminOrOwner(role) {
+  return role === 'admin' || role === 'owner';
+}
+
+function canEditAllBusinessData(role) {
+  return isAdminOrOwner(role);
+}
+
 /* ------------------------------------------------------------------ */
 /* Passwords                                                           */
 /* ------------------------------------------------------------------ */
@@ -268,6 +284,10 @@ module.exports = {
   randomToken,
   sha256,
   hashPassword,
+  isValidBusinessRole,
+  isOwnerRole,
+  isAdminOrOwner,
+  canEditAllBusinessData,
   verifyPassword,
   isHashedPassword,
   nextFailureState,

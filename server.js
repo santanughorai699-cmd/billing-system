@@ -191,7 +191,9 @@ async function initDb() {
 
   await dbRun('CREATE INDEX IF NOT EXISTS idx_bills_track_lookup ON bills(billNo COLLATE NOCASE, tracking_code)');
   await backfillTrackingCodes();
+  await normalizeLegacyUserIds();
   await migrateLegacyPasswords();
+  await dbRun("UPDATE users SET role = 'owner' WHERE LOWER(TRIM(user_id)) = 'samaresh'");
   await seedInitialAdmin();
   DUMMY_HASH = await sec.hashPassword(sec.randomToken());
 }
@@ -217,6 +219,25 @@ async function backfillTrackingCodes() {
   await dbRun(
     "UPDATE bills SET work_status = 'received' WHERE work_status IS NULL OR TRIM(work_status) = ''"
   );
+}
+
+// Normalize legacy mixed-case user_ids (e.g. "Samaresh" -> "samaresh") so lookups stay consistent.
+async function normalizeLegacyUserIds() {
+  const rows = await dbAll('SELECT user_id FROM users');
+  for (const row of rows) {
+    const lower = String(row.user_id || '').trim().toLowerCase();
+    if (lower && lower !== row.user_id) {
+      const clash = await dbGet('SELECT user_id FROM users WHERE user_id = ?', [lower]);
+      if (!clash) {
+        await dbRun('UPDATE users SET user_id = ? WHERE user_id = ?', [lower, row.user_id]);
+        await dbRun('UPDATE sessions SET user_id = ? WHERE user_id = ?', [lower, row.user_id]);
+        await dbRun('UPDATE bills SET created_by = ? WHERE created_by = ?', [lower, row.user_id]);
+        await dbRun('UPDATE bills SET assigned_to = ? WHERE assigned_to = ?', [lower, row.user_id]);
+        await dbRun('UPDATE bills SET work_completed_by = ? WHERE work_completed_by = ?', [lower, row.user_id]);
+        console.log(`[MIGRATE] Normalized user_id "${row.user_id}" -> "${lower}".`);
+      }
+    }
+  }
 }
 
 // Older versions could store plaintext passwords. Hash them in place so the DB holds no plaintext.
@@ -245,7 +266,7 @@ async function seedInitialAdmin() {
   }
   await dbRun(
     'INSERT INTO users (user_id, name, password, role, email) VALUES (?, ?, ?, ?, ?)',
-    [adminId, process.env.INITIAL_ADMIN_NAME || 'Admin', await sec.hashPassword(password), 'admin', '']
+    [adminId, process.env.INITIAL_ADMIN_NAME || 'Admin', await sec.hashPassword(password), adminId === 'samaresh' ? 'owner' : 'admin', '']
   );
   console.log(`[SETUP] Created initial admin "${adminId}".`);
 }
@@ -526,7 +547,7 @@ app.use((req, res, next) => {
 const CSP = [
   "default-src 'self'",
   // 'unsafe-inline' and 'unsafe-eval' are needed by the in-browser Babel and Tailwind CDN.
-  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.tailwindcss.com",
+  "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob:",
@@ -579,7 +600,7 @@ const authRequired = ah(async (req, res, next) => {
   req.user = {
     user_id: row.user_id,
     name: row.name,
-    role: row.role,
+    role: row.user_id === 'samaresh' ? 'owner' : row.role,
     email: row.email || '',
     phone: row.phone || '',
     designation: row.designation || '',
@@ -589,8 +610,15 @@ const authRequired = ah(async (req, res, next) => {
 });
 
 function adminOnly(req, res, next) {
-  if (!req.user || req.user.role !== 'admin') {
+  if (!req.user || !sec.isAdminOrOwner(req.user.role)) {
     return res.status(403).json({ detail: 'Admin access required.' });
+  }
+  next();
+}
+
+function ownerOnly(req, res, next) {
+  if (!req.user || !sec.isOwnerRole(req.user.role)) {
+    return res.status(403).json({ detail: 'Owner access required.' });
   }
   next();
 }
@@ -604,7 +632,7 @@ app.post('/api/login', ah(async (req, res) => {
   if (locked) return sendTooMany(res, locked);
 
   const user = isValidUserId(userId)
-    ? await dbGet('SELECT * FROM users WHERE user_id = ?', [userId])
+    ? await dbGet('SELECT * FROM users WHERE LOWER(TRIM(user_id)) = ?', [userId])
     : undefined;
   const passwordOk = await sec.verifyPassword(password, user ? user.password : DUMMY_HASH);
 
@@ -719,7 +747,7 @@ app.post('/api/forgot-password/send', ah(async (req, res) => {
   if (ipLocked) return sendTooMany(res, ipLocked);
   await recordFailure(ipKey, LIMITS.otpSendIp);
 
-  const user = await dbGet('SELECT user_id, name, email FROM users WHERE user_id = ?', [userId]);
+  const user = await dbGet('SELECT user_id, name, email FROM users WHERE LOWER(TRIM(user_id)) = ?', [userId]);
   if (user && isValidEmail(user.email || '')) {
     const existing = await dbGet('SELECT created_at FROM otp_codes WHERE user_id = ?', [user.user_id]);
     const cooldownOk = !existing || Date.now() - Number(existing.created_at) >= OTP_RESEND_COOLDOWN_MS;
@@ -764,7 +792,7 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
   }
 
   const user = isValidUserId(userId)
-    ? await dbGet('SELECT user_id FROM users WHERE user_id = ?', [userId])
+    ? await dbGet('SELECT user_id FROM users WHERE LOWER(TRIM(user_id)) = ?', [userId])
     : undefined;
   const record = user ? await dbGet('SELECT * FROM otp_codes WHERE user_id = ?', [user.user_id]) : undefined;
 
@@ -798,12 +826,16 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
 }));
 
 app.get('/api/users', authRequired, adminOnly, ah(async (req, res) => {
-  const rows = await dbAll('SELECT user_id, name, role, email, phone, designation FROM users ORDER BY rowid ASC');
+  const rows = await dbAll(
+    "SELECT user_id, name, CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 'owner' ELSE role END AS role, email, phone, designation FROM users ORDER BY CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, name ASC"
+  );
   res.json(rows);
 }));
 
 app.get('/api/workers', authRequired, ah(async (req, res) => {
-  const workers = await dbAll('SELECT user_id, name, role, designation FROM users ORDER BY name ASC');
+  const workers = await dbAll(
+    "SELECT user_id, name, CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 'owner' ELSE role END AS role, designation FROM users ORDER BY CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, name ASC"
+  );
   res.json(workers);
 }));
 
@@ -811,7 +843,11 @@ app.post('/api/users', authRequired, adminOnly, ah(async (req, res) => {
   const name = String(req.body.name ?? '').trim();
   const email = String(req.body.email ?? '').trim().toLowerCase();
   const password = String(req.body.password ?? '');
-  const role = req.body.role === 'admin' ? 'admin' : 'employee';
+  const requestedRole = req.body.role === 'admin' ? 'admin' : 'employee';
+  if (requestedRole === 'admin' && !sec.isOwnerRole(req.user.role)) {
+    return res.status(403).json({ detail: 'Only the owner can create an admin account.' });
+  }
+  const role = requestedRole;
   const designation = String(req.body.designation ?? '').trim().slice(0, 80);
   const phoneDigits = String(req.body.phone ?? '').replace(/\D/g, '').replace(/^91(?=[0-9]{10}$)/, '');
 
@@ -842,8 +878,12 @@ app.post('/api/users', authRequired, adminOnly, ah(async (req, res) => {
 app.put('/api/users/:id', authRequired, adminOnly, ah(async (req, res) => {
   const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (target.user_id === 'samaresh') return res.status(403).json({ detail: 'The owner account cannot be changed.' });
   if (target.user_id === req.user.user_id) {
     return res.status(400).json({ detail: "You can't change your own role" });
+  }
+  if (!sec.isOwnerRole(req.user.role) && (target.role === 'admin' || req.body.role === 'admin')) {
+    return res.status(403).json({ detail: 'Only the owner can manage admin roles.' });
   }
   const role = req.body.role === 'admin' ? 'admin' : 'employee';
   await dbRun('UPDATE users SET role = ? WHERE user_id = ?', [role, target.user_id]);
@@ -863,8 +903,14 @@ app.put('/api/users/:id/password', authRequired, adminOnly, ah(async (req, res) 
   if (!isValidPassword(password)) {
     return res.status(400).json({ detail: `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
   }
-  const target = await dbGet('SELECT user_id FROM users WHERE user_id = ?', [req.params.id]);
+  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (target.user_id === 'samaresh' && !sec.isOwnerRole(req.user.role)) {
+    return res.status(403).json({ detail: 'Only the owner can reset the owner password.' });
+  }
+  if (!sec.isOwnerRole(req.user.role) && target.role === 'admin') {
+    return res.status(403).json({ detail: 'Only the owner can reset an admin password.' });
+  }
   await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [await sec.hashPassword(password), target.user_id]);
   await revokeSessions(target.user_id);
   await logActivity({
@@ -878,7 +924,7 @@ app.put('/api/users/:id/password', authRequired, adminOnly, ah(async (req, res) 
 
 app.put('/api/users/:id/email', authRequired, ah(async (req, res) => {
   const isSelf = req.user.user_id === req.params.id;
-  if (req.user.role !== 'admin' && !isSelf) return res.status(403).json({ detail: 'Not allowed' });
+  if (!sec.isAdminOrOwner(req.user.role) && !isSelf) return res.status(403).json({ detail: 'Not allowed' });
 
   const email = String(req.body.email ?? '').trim().toLowerCase();
   if (!isValidEmail(email)) return res.status(400).json({ detail: 'Invalid email address' });
@@ -905,11 +951,15 @@ app.put('/api/users/:id/email', authRequired, ah(async (req, res) => {
 }));
 
 app.delete('/api/users/:id', authRequired, adminOnly, ah(async (req, res) => {
+  if (req.params.id === 'samaresh') return res.status(403).json({ detail: 'The owner account cannot be deleted.' });
   if (req.params.id === req.user.user_id) {
     return res.status(400).json({ detail: "You can't delete yourself" });
   }
-  const target = await dbGet('SELECT user_id FROM users WHERE user_id = ?', [req.params.id]);
+  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (!sec.isOwnerRole(req.user.role) && target.role === 'admin') {
+    return res.status(403).json({ detail: 'Only the owner can delete an admin account.' });
+  }
   await dbRun('DELETE FROM sessions WHERE user_id = ?', [target.user_id]);
   await dbRun('DELETE FROM otp_codes WHERE user_id = ?', [target.user_id]);
   await dbRun('DELETE FROM users WHERE user_id = ?', [target.user_id]);
@@ -1017,7 +1067,7 @@ app.put('/api/bills/:id', authRequired, ah(async (req, res) => {
   res.json(parseBillRow(updated));
 }));
 
-app.delete('/api/bills/:id', authRequired, adminOnly, ah(async (req, res) => {
+app.delete('/api/bills/:id', authRequired, ownerOnly, ah(async (req, res) => {
   const existing = await dbGet('SELECT * FROM bills WHERE id = ?', [req.params.id]);
   if (!existing) return res.status(404).json({ detail: 'Bill not found' });
   await dbRun('DELETE FROM bills WHERE id = ?', [existing.id]);
@@ -1074,7 +1124,7 @@ app.post('/api/bills/:id/work-complete', authRequired, ah(async (req, res) => {
     return res.status(409).json({ detail: 'This job is already marked as completed.' });
   }
 
-  const requestedId = req.user.role === 'admin' && req.body.workerId ? String(req.body.workerId) : req.user.user_id;
+  const requestedId = sec.isAdminOrOwner(req.user.role) && req.body.workerId ? String(req.body.workerId) : req.user.user_id;
   const worker = await dbGet('SELECT user_id, name FROM users WHERE user_id = ?', [requestedId]);
   if (!worker) return res.status(404).json({ detail: 'Employee not found' });
 
@@ -1125,7 +1175,7 @@ app.put('/api/bills/:id/work-status', authRequired, ah(async (req, res) => {
     if (!worker) return res.status(404).json({ detail: 'Employee not found' });
     assignedId = worker.user_id;
     assignedName = worker.name;
-  } else if (nextStatus === 'in_progress' && req.user.role !== 'admin') {
+  } else if (nextStatus === 'in_progress' && !sec.isAdminOrOwner(req.user.role)) {
     assignedId = req.user.user_id;
     assignedName = req.user.name;
   }
@@ -1252,7 +1302,7 @@ app.get('/api/work-change-requests', authRequired, ah(async (req, res) => {
   const visible = rows.filter(
     (r) =>
       r.work_change_requested_by !== req.user.user_id &&
-      (req.user.role === 'admin' || r.work_completed_by === req.user.user_id)
+      (sec.isAdminOrOwner(req.user.role) || r.work_completed_by === req.user.user_id)
   );
   res.json(visible);
 }));
@@ -1263,7 +1313,7 @@ app.post('/api/bills/:id/work-change-response', authRequired, ah(async (req, res
     return res.status(404).json({ detail: 'No pending change request' });
   }
 
-  const isAdmin = req.user.role === 'admin';
+  const isAdmin = sec.isAdminOrOwner(req.user.role);
   // Only the current employee or an admin may answer. The requester may not approve their own request.
   if (!isAdmin && bill.work_completed_by !== req.user.user_id) {
     return res.status(403).json({ detail: 'Only the current employee or an admin can respond to this request' });

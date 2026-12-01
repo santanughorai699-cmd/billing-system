@@ -5,7 +5,7 @@
   "scripts": {
     "start": "node --env-file=.env server.js",
     "dev": "node --env-file=.env server.js",
-    "test": "node --test test/security.test.js"
+    "test": "node --test test/roles.test.js"
   },
   "dependencies": {
     "@libsql/client": "^0.18.0",
