@@ -1,84 +1,113 @@
 # Kalyani Embroidery Bill Management System
 
-A bill-management web app with a React-based frontend and an Express backend (`server.js`). The app serves `index.html` and uses SQLite by default; it can use PostgreSQL when `DATABASE_URL` is configured.
+An Express + Turso (libSQL) backend that serves a single-page React app (`index.html`).
 
 ## Requirements
 
-- Node.js 18 or newer and npm to run the Express backend
-## Run with Node.js
+- Node.js 20.6 or newer (18+ works, but `--env-file` needs 20.6+)
+- A Turso database and its auth token
+- An email provider for forgot-password OTP (Resend or Gmail app password)
 
-From the project directory, install dependencies and start the server:
+No new npm packages are needed beyond `express` and `@libsql/client`. `security.js` uses Node's built-in `crypto`.
 
-```powershell
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `server.js` | API, authentication, authorization, validation |
+| `security.js` | Password hashing, TOTP 2FA, OTP hashing, secret encryption, lockout logic |
+| `index.html` | Frontend. Contains no secrets. |
+| `.env.example` | Environment variable template |
+| `test/security.test.js` | Unit tests for the security helpers |
+
+## Setup
+
+```bash
 npm install
-npm start
+cp .env.example .env        # then fill in the values (server only)
+node --env-file=.env server.js
 ```
 
-Open [http://localhost:8000](http://localhost:8000). To use Node's watch mode during development, run `npm run dev`.
+Open http://localhost:8000.
 
-The server uses port `8000` by default. Set the `PORT` environment variable to use a different port.
+On first start, if the `users` table is empty, one admin is created from `INITIAL_ADMIN_ID` and `INITIAL_ADMIN_PASSWORD`. If the password is not set, a random one is printed once to the console. Admins then add employees from **Manage Users**.
 
-## Initial accounts
+## Secrets
 
-On first startup, if the database has no users, the app creates these accounts:
+- The database URL, database token, `APP_SECRET`, and email keys are read only from environment variables.
+- Nothing secret is in `index.html` or sent to the browser.
+- The server exits at startup if `APP_SECRET` (32+ characters) or the Turso credentials are missing. It never falls back to a local file in production.
+- Deleting an account never re-creates a default account. The seed step runs only on an empty database.
 
-| Role | User ID | Default password |
+**If any of these were ever committed, pasted in chat, or placed in frontend code, rotate them now:** the Turso auth token, the email API key, and every account password that was ever a default (`s1`, `b1`, `b2`, `s3`, or any value in an older README).
+
+## Authentication
+
+**Employees** sign in with User ID and password.
+
+**Admins** sign in with User ID and password, then a 6-digit code from an authenticator app (TOTP, RFC 6238). The first admin sign-in shows a setup key. The admin adds it to Google Authenticator or Microsoft Authenticator, then enters the code. Password-only sign-in never returns a session for an admin.
+
+- **Edit** users can edit all bills, delete bills, manage work assignments, and view work reports. Only admins can manage users, change roles, or reset other users' passwords.
+- Codes are single-use. A code cannot be replayed in the same 30-second window or after it has been used.
+- The TOTP secret is stored encrypted (AES-256-GCM) with `APP_SECRET`.
+- An admin cannot reset their own 2FA. Another admin can reset it from **Manage Users → Reset 2FA**. The reset also signs that user out.
+- There are no recovery codes. If the only admin loses their device, reset 2FA through the database or add a second admin first.
+
+## Rate limits and lockout
+
+| Action | Limit | Lock |
 | --- | --- | --- |
-| Admin | `samaresh` | `s1` |
-| Employee | `bimal` | `b2` |
-| Employee | `susama` | `s3` |
+| Wrong password for an account | 5 failures in 15 minutes | **Locked 10 minutes** |
+| Failures from one IP address | 100 in 15 minutes | Locked 15 minutes |
+| Wrong 2FA code | 5 in 10 minutes | Locked 10 minutes |
+| Forgot-password OTP sent | 5 per hour per account, 60 s between sends | Silently skipped |
+| Forgot-password OTP sent | 30 per hour per IP | Locked 1 hour |
+| Wrong OTP entered | 5 per OTP, then the OTP is void; 5 per 15 minutes per account | Locked 15 minutes |
 
-User IDs are case-insensitive. These defaults are only used when the `users` table is empty; starting the app again does not reset existing passwords. Set `ADMIN_DEFAULT_PASS`, `EMP1_DEFAULT_PASS`, and `EMP2_DEFAULT_PASS` before the first startup to choose initial passwords. Change default credentials before exposing the app to a network.
+The per-IP limit is generous because shop staff often share one internet connection.
 
-## Data and database
+Lockouts are stored in the database, so they survive a restart. A successful email-OTP password reset clears the lock on that account.
 
-SQLite is used unless `DATABASE_URL` starts with `postgres`. With SQLite, the database file `billing_system.db` is created in the directory where the server is started. Bills, users, and sessions are stored there and persist across restarts.
+## Forgot password
 
-To use PostgreSQL, set `DATABASE_URL` to your PostgreSQL connection URL.
+- The response is the same whether or not the User ID exists, so the page cannot be used to find accounts.
+- The OTP is 6 digits, stored as an HMAC (not plaintext), expires after 10 minutes, and works once.
+- A password reset signs out every session for that account.
+- A password reset does **not** skip 2FA. Admins still need their authenticator code after resetting a password.
+- The OTP is kept out of the email subject line.
 
-Back up the database regularly. **Deleting `billing_system.db` permanently removes the locally stored bills and accounts**; the app will create a new database and seed the initial accounts on its next startup.
+## Passwords
 
-## Features and access
+- New passwords must be 8 to 128 characters. This applies to employee creation, admin resets, and forgot-password.
+- Passwords are stored with scrypt and a random salt.
+- Plaintext passwords from older versions are hashed in place at startup. The same password keeps working.
 
-- Create, view, and edit bills; pending balances are calculated from the amount and advance.
-- Bill creation dates are recorded automatically and displayed as `DD-MM-YY`. Enter delivery dates as `DD-MM-YY`; impossible dates and other formats are rejected. Two-digit years are interpreted as 2000-2099.
-- Track who created each bill and which worker completed its garment work. When an admin marks work complete, they select the worker first; employees marking their own work are recorded as the worker. Any user can request a completed-work attribution change; the current worker or an admin must approve it before the requested worker is assigned, while admins can also update it directly. Admins can view completed-job counts grouped by worker and completion day.
-- View recent work completion, reassignment, change requests, approvals, and rejections in the shared notification menu at the top of the dashboard.
-- Set delivery dates and receive a shared dashboard reminder starting three days before delivery; any authenticated user can accept it, reject it for the current session, or schedule it for another date.
-- Expand the garment-measurement section while entering a bill to save measurements (ঝুল, ছাতি, কোমর, পুট, হাতা, মহরী, মহড়া, পে, সামনে, পিছনে, কছ); enter values such as `14` directly and tap the `1/2` button to add `½`. Open saved measurements from the customer name or the bill's measurement button.
-- All authenticated users can view and edit all bills.
-- Only admins can delete bills and manage users.
-- Admins can add employees with a name, phone number, and password; the app generates a unique login ID from the name and displays it after creation. Admins can also change roles, reset passwords, and delete users.
-- Phone numbers are entered as 10-digit Indian mobile numbers; the country code `91` is added for storage and WhatsApp links.
-- Passwords are stored as salted PBKDF2-HMAC-SHA256 hashes, not as plaintext.
-- Sessions expire after 24 hours.
+## Security headers and session replay
 
-## Configuration
+The server sends a Content-Security-Policy that allows scripts only from the app itself and the two CDNs the page uses. It also sets `connect-src 'self'`, so the browser cannot send page data, including any session-replay recording, to a third-party server. Frame embedding is denied, and the referrer is hidden.
 
-| Variable | Purpose | Default |
-| --- | --- | --- |
-| `PORT` | Express server port | `8000` |
-| `DATABASE_URL` | PostgreSQL connection URL; SQLite is used otherwise | unset |
-| `ADMIN_DEFAULT_PASS` | Initial admin password when creating seed users | `s1` |
-| `EMP1_DEFAULT_PASS` | Initial password for `bimal` when creating seed users | `b2` |
-| `EMP2_DEFAULT_PASS` | Initial password for `susama` when creating seed users | `s3` |
-| `ALLOWED_ORIGINS` | Comma-separated allowed browser origins | `http://localhost:8000,http://127.0.0.1:8000,null` |
-| `ALLOWED_HOSTS` | Comma-separated allowed hostnames | `*` |
+If a session-replay tool is installed in the hosting dashboard, or added through a browser extension or proxy, remove it there. The CSP blocks it from sending recordings out. Sensitive inputs also carry common masking attributes (`data-private`, `data-clarity-mask`, `data-hj-suppress`, `data-rr-mask`) for tools that honour them.
 
-## Troubleshooting
+## Testing
 
-### The page reports that the backend is unreachable
+```bash
+npm test
+```
 
-Confirm that the Express server is running, then reload the page. Check the server console for startup or database errors.
+The tests cover business role validation and editor/admin permissions.
 
-### Port 8000 is already in use
+## Production checklist
 
-Stop the other process using the port or set a different `PORT` for the Express backend.
+1. Set `NODE_ENV=production` and serve over HTTPS. The server sends HSTS in production.
+2. Set `APP_SECRET`, `TURSO_*`, and an email provider. Do not set `DEV_LOCAL_DB`.
+3. Rotate the Turso token and any email key that was ever exposed.
+4. Sign in as the initial admin, change the password, and set up 2FA immediately.
+5. Remove any old default accounts you no longer need.
+6. If the app sits behind a reverse proxy, set `TRUST_PROXY=1`.
+7. Back up the Turso database regularly.
 
-### A default login does not work
+## Known limits
 
-Seed accounts are created only when the `users` table is empty. Existing accounts and passwords are preserved on restart. Ask an administrator to reset the password, or check whether the database is the expected one.
-
-### Login is locked out after repeated attempts
-
-The firewall rate-limits login attempts. Wait five minutes before trying again.
+- The page compiles JSX in the browser with Babel and loads React from unpkg. That is slow and needs `'unsafe-eval'` in the CSP. For production, precompile the page and serve the bundle from your own domain.
+- The session token is kept in `localStorage`, so any script injected into the page could read it. Keeping third-party scripts out (see above) is the main defence. Moving to an HttpOnly cookie is the next improvement.
+- The per-account lockout can be used by an attacker to lock a specific employee out for 10 minutes. That is the trade-off for brute-force protection. An admin can reset the password to clear it.
