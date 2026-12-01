@@ -47,7 +47,6 @@ On first start, if the `users` table is empty, one admin is created from `INITIA
 
 **Admins** sign in with User ID and password, then a 6-digit code from an authenticator app (TOTP, RFC 6238). The first admin sign-in shows a setup key. The admin adds it to Google Authenticator or Microsoft Authenticator, then enters the code. Password-only sign-in never returns a session for an admin.
 
-- **Edit** users can edit all bills, delete bills, manage work assignments, and view work reports. Only admins can manage users, change roles, or reset other users' passwords.
 - Codes are single-use. A code cannot be replayed in the same 30-second window or after it has been used.
 - The TOTP secret is stored encrypted (AES-256-GCM) with `APP_SECRET`.
 - An admin cannot reset their own 2FA. Another admin can reset it from **Manage Users → Reset 2FA**. The reset also signs that user out.
@@ -91,10 +90,10 @@ If a session-replay tool is installed in the hosting dashboard, or added through
 ## Testing
 
 ```bash
-npm test
+node --test test/security.test.js
 ```
 
-The tests cover business role validation and editor/admin permissions.
+The tests cover the RFC 6238 TOTP vectors, replay protection, the lockout state machine, password hashing (new and legacy formats), secret encryption, and OTP hashing.
 
 ## Production checklist
 

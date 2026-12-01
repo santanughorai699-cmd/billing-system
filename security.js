@@ -1,6 +1,10 @@
 'use strict';
 
-
+/**
+ * Security helpers for the Kalyani Embroidery bill system.
+ * Pure functions where possible so they can be unit-tested without a database.
+ * Uses only Node's built-in crypto module.
+ */
 
 const crypto = require('crypto');
 const { promisify } = require('util');
@@ -9,9 +13,9 @@ const scryptAsync = promisify(crypto.scrypt);
 const pbkdf2Async = promisify(crypto.pbkdf2);
 const SCRYPT_PARAMS = { N: 16384, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
 const KEY_LEN = 64;
-
-
-
+// Formats used by older versions of this app:
+// 1) "<32 hex salt>:<128 hex hash>" (scrypt)
+// 2) "pbkdf2_sha256$<iterations>$<salt>$<64 hex hash>"
 const LEGACY_HASH_RE = /^[0-9a-f]{32}:[0-9a-f]{128}$/;
 const PBKDF2_HASH_RE = /^pbkdf2_sha256\$(\d+)\$([^$]+)\$([0-9a-f]{64})$/i;
 
@@ -23,17 +27,9 @@ function sha256(value) {
   return crypto.createHash('sha256').update(String(value)).digest('hex');
 }
 
-function isValidBusinessRole(role) {
-  return role === 'employee' || role === 'editor' || role === 'admin';
-}
-
-function canEditAllBusinessData(role) {
-  return role === 'editor' || role === 'admin';
-}
-
-
-
-
+/* ------------------------------------------------------------------ */
+/* Passwords                                                           */
+/* ------------------------------------------------------------------ */
 
 async function hashPassword(password) {
   const salt = crypto.randomBytes(16).toString('hex');
@@ -87,7 +83,7 @@ async function verifyPassword(password, stored) {
   } else if (LEGACY_HASH_RE.test(stored)) {
     [salt, expectedHex] = stored.split(':');
   } else {
-    
+    // Never accept plaintext comparison. Plaintext rows are migrated at startup.
     return false;
   }
 
@@ -96,11 +92,16 @@ async function verifyPassword(password, stored) {
   return expected.length === actual.length && crypto.timingSafeEqual(actual, expected);
 }
 
+/* ------------------------------------------------------------------ */
+/* Rate limiting (pure state machine; the server stores the state)     */
+/* ------------------------------------------------------------------ */
 
-
-
-
-
+/**
+ * state: null or { failCount, windowStart, lockedUntil } (ms timestamps)
+ * cfg:   { max, windowMs, blockMs }
+ * Returns the new state plus retryMs (> 0 while locked).
+ * When the max-th failure lands inside the window, the key is locked for blockMs.
+ */
 function nextFailureState(state, now, { max, windowMs, blockMs }) {
   if (state && state.lockedUntil > now) {
     return {
@@ -136,9 +137,9 @@ function remainingLock(state, now) {
   return state && state.lockedUntil > now ? state.lockedUntil - now : 0;
 }
 
-
-
-
+/* ------------------------------------------------------------------ */
+/* TOTP (RFC 6238, SHA-1, 6 digits, 30 second step)                    */
+/* ------------------------------------------------------------------ */
 
 const BASE32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
 const TOTP_STEP_SECONDS = 30;
@@ -194,7 +195,11 @@ function totpAt(secret, step) {
   return String(binary % 1000000).padStart(6, '0');
 }
 
-
+/**
+ * Returns the matched time step, or null.
+ * lastStep blocks replay: a code whose step is <= lastStep is refused.
+ * window allows one step of clock drift either way.
+ */
 function verifyTotp(secret, code, { now = Date.now(), lastStep = -1, window = 1 } = {}) {
   const given = String(code || '');
   if (!/^\d{6}$/.test(given)) return null;
@@ -216,9 +221,9 @@ function otpauthUri({ secretB32, issuer, account }) {
   );
 }
 
-
-
-
+/* ------------------------------------------------------------------ */
+/* Encryption for secrets stored in the database (AES-256-GCM)          */
+/* ------------------------------------------------------------------ */
 
 function deriveKey(appSecret) {
   return crypto.createHash('sha256').update(`kalyani-secret-box|${appSecret}`).digest();
@@ -240,9 +245,9 @@ function decryptText(payload, appSecret) {
   return Buffer.concat([decipher.update(Buffer.from(encHex, 'hex')), decipher.final()]).toString('utf8');
 }
 
-
-
-
+/* ------------------------------------------------------------------ */
+/* Email OTP (6 digits, stored as HMAC, never in plaintext)             */
+/* ------------------------------------------------------------------ */
 
 function generateOtp() {
   return String(crypto.randomInt(0, 1000000)).padStart(6, '0');
@@ -262,8 +267,6 @@ function otpMatches(appSecret, userId, otp, storedHash) {
 module.exports = {
   randomToken,
   sha256,
-  isValidBusinessRole,
-  canEditAllBusinessData,
   hashPassword,
   verifyPassword,
   isHashedPassword,

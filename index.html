@@ -9,14 +9,41 @@
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet" />
+<script>
+window.__showBootError = function(msg) {
+  var root = document.getElementById('root');
+  if (!root) return;
+  root.innerHTML =
+    '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f8f9fc;font-family:system-ui,sans-serif;">' +
+      '<div style="max-width:460px;width:100%;background:#fff;border:1px solid #fecaca;border-radius:16px;padding:24px;box-shadow:0 10px 25px rgba(0,0,0,0.08);">' +
+        '<h2 style="margin:0 0 8px;font-size:18px;font-weight:700;color:#b91c1c;">Page Load Issue</h2>' +
+        '<p style="margin:0 0 14px;font-size:13px;color:#4b5563;line-height:1.5;">' + String(msg || 'Failed to load application scripts.') + '</p>' +
+        '<button onclick="localStorage.removeItem(\'bbs_token\');localStorage.removeItem(\'bbs_user\');location.reload();" style="background:#7c3aed;color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;font-weight:600;cursor:pointer;">Reset Session & Reload</button>' +
+      '</div>' +
+    '</div>';
+};
+window.addEventListener('error', function(e) {
+  if (e && e.message) window.__showBootError(e.message);
+});
+window.__loadFallback = function(url, onDone) {
+  var s = document.createElement('script');
+  s.src = url;
+  s.crossOrigin = 'anonymous';
+  if (onDone) s.onload = onDone;
+  s.onerror = function() { window.__showBootError('Could not load required library from CDN. Check internet connection and refresh.'); };
+  document.head.appendChild(s);
+};
+</script>
 <script src="https://cdn.tailwindcss.com"></script>
-<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
-<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
-<script src="https://unpkg.com/@babel/standalone@7/babel.min.js"></script>
+<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" onerror="window.__loadFallback('https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js')"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" onerror="window.__loadFallback('https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js')"></script>
+<script src="https://unpkg.com/@babel/standalone@7/babel.min.js" onerror="window.__loadFallback('https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js', function(){ if (window.Babel && window.Babel.transformScriptTags) window.Babel.transformScriptTags(); })"></script>
 <style>
 * { box-sizing: border-box; }
 body {
   margin: 0;
+  background-color: #f8f9fc;
+  color: #111827;
   font-family: 'Inter', 'Hind Siliguri', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
@@ -75,7 +102,11 @@ body {
 </style>
 </head>
 <body class="bg-[#f8f9fc] text-gray-900">
-<div id="root"></div>
+<div id="root">
+  <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#4b5563;font-size:14px;">
+    Loading Kalyani Embroidery…
+  </div>
+</div>
 
 <script type="text/babel">
 const { useState, useEffect, useCallback, useRef } = React;
@@ -156,7 +187,7 @@ const formatDateDDMMYY = (value) => {
     day: '2-digit',
     month: '2-digit',
     year: '2-digit',
-  }).format(date).replace(/\
+  }).format(date).replace(/\//g, '-');
 };
 
 const parseDeliveryDateInput = (value) => {
@@ -184,7 +215,7 @@ const getBillWorkStage = (bill) => {
   return 'received';
 };
 
-
+/* ---------------- Icons ---------------- */
 const svgBase = {
   width: 18,
   height: 18,
@@ -324,7 +355,7 @@ function DisclaimerFooter({ theme }) {
   );
 }
 
-
+/* ---------------- Customer Public Auto-Track Screen ---------------- */
 function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
   const initialParams = new URLSearchParams(window.location.search);
   const initialBillNo = (initialParams.get('billNo') || '').trim();
@@ -361,7 +392,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
     }
   }, []);
 
-  
+  // Automatically look up if customer opened the WhatsApp auto-link (/track?billNo=...&code=...)
   useEffect(() => {
     if (!autoCheckedRef.current && initialBillNo && initialCode) {
       autoCheckedRef.current = true;
@@ -472,7 +503,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                 </span>
               </div>
 
-              {}
+              {/* 3-Step Order Progress Bar */}
               <div className="my-4 grid grid-cols-3 gap-2 text-center text-[11px] font-semibold">
                 {[
                   { step: 1, label: 'Order Received' },
@@ -542,7 +573,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
   );
 }
 
-
+/* ---------------- Forgot Password Screen ---------------- */
 function ForgotPasswordScreen({ onBack }) {
   const [step, setStep] = useState('request');
   const [userId, setUserId] = useState('');
@@ -659,7 +690,7 @@ function ForgotPasswordScreen({ onBack }) {
   );
 }
 
-
+/* ---------------- Login Screen ---------------- */
 function LoginScreen({ onLogin, onOpenTrack }) {
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
@@ -759,7 +790,7 @@ function LoginScreen({ onLogin, onOpenTrack }) {
   );
 }
 
-
+/* ---------------- Refrens-style Add New User Modal ---------------- */
 function AddNewUserModal({ theme, onClose, onCreated, request }) {
   const isDark = theme === 'dark';
   const [form, setForm] = useState({
@@ -888,8 +919,7 @@ function AddNewUserModal({ theme, onClose, onCreated, request }) {
               onChange={(e) => setForm({ ...form, role: e.target.value })}
               className="ref-input"
             >
-              <option value="employee">Employee — Create/Edit Bills & Mark Own Work Complete</option>
-              <option value="editor">Edit — All Bills, Work & Reports (No User Management)</option>
+              <option value="employee">Employee — Create/Edit Bills & Mark Work Complete</option>
               <option value="admin">Admin — Full Access (Manage Users, Delete Bills, Work Reports)</option>
             </select>
           </div>
@@ -928,7 +958,7 @@ function AddNewUserModal({ theme, onClose, onCreated, request }) {
   );
 }
 
-
+/* ---------------- Team / Users Section ---------------- */
 function TeamManagementView({ request, currentUserId, theme }) {
   const isDark = theme === 'dark';
   const [users, setUsers] = useState([]);
@@ -1000,8 +1030,7 @@ function TeamManagementView({ request, currentUserId, theme }) {
   };
 
   const toggleRole = (id, role) => {
-    const roleLabel = role === 'admin' ? 'Admin' : role === 'editor' ? 'Edit' : 'Employee';
-    confirmAction('Change user role?', `"${id}" will be changed to ${roleLabel} and signed out.`, async () => {
+    confirmAction('Change user role?', `"${id}" will be changed to ${role.toUpperCase()} and signed out.`, async () => {
       setError(''); setNotice('');
       try {
         await request(`/api/users/${id}`, { method: 'PUT', body: { role } });
@@ -1084,27 +1113,17 @@ function TeamManagementView({ request, currentUserId, theme }) {
                     {u.phone && <div className="font-mono opacity-65">+91 {u.phone}</div>}
                   </td>
                   <td className="px-5 py-3.5">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${
-                      u.role === 'admin' ? 'bg-violet-100 text-violet-700' : u.role === 'editor' ? 'bg-amber-100 text-amber-800' : 'bg-sky-100 text-sky-700'
-                    }`}>
-                      {u.role === 'admin' ? 'Admin' : u.role === 'editor' ? 'Edit' : 'Employee'}
+                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${u.role === 'admin' ? 'bg-violet-100 text-violet-700' : 'bg-sky-100 text-sky-700'}`}>
+                      {u.role === 'admin' ? 'Admin' : 'Employee'}
                     </span>
                   </td>
                   <td className="px-5 py-3.5">
                     <div className="flex flex-wrap gap-1.5">
                       <button type="button" onClick={() => resetPassword(u.user_id)} className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset Pass</button>
                       <button type="button" onClick={() => updateEmail(u.user_id)} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100">Email</button>
-                      {['employee', 'editor', 'admin'].filter((role) => role !== u.role).map((role) => (
-                        <button
-                          key={role}
-                          type="button"
-                          onClick={() => toggleRole(u.user_id, role)}
-                          disabled={u.user_id === currentUserId}
-                          className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-40"
-                        >
-                          Make {role === 'admin' ? 'Admin' : role === 'editor' ? 'Edit' : 'Employee'}
-                        </button>
-                      ))}
+                      <button type="button" onClick={() => toggleRole(u.user_id, u.role === 'admin' ? 'employee' : 'admin')} disabled={u.user_id === currentUserId} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-40">
+                        Make {u.role === 'admin' ? 'Employee' : 'Admin'}
+                      </button>
                       <button type="button" onClick={() => removeUser(u.user_id)} disabled={u.user_id === currentUserId} className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40">Delete</button>
                     </div>
                   </td>
@@ -1152,7 +1171,7 @@ function TeamManagementView({ request, currentUserId, theme }) {
   );
 }
 
-
+/* ---------------- Refrens-style 2-Column Settings View ---------------- */
 function SettingsView({
   user,
   isAdmin,
@@ -1279,7 +1298,7 @@ function SettingsView({
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      {}
+      {/* Left Settings Menu (Refrens layout) */}
       <div className={`flex flex-col justify-between rounded-2xl border p-3 shadow-xs lg:col-span-3 lg:min-h-[460px] ${cardBg}`}>
         <div className="space-y-1">
           {navItems.map((item) => {
@@ -1318,7 +1337,7 @@ function SettingsView({
         )}
       </div>
 
-      {}
+      {/* Right Settings Content */}
       <div className={`rounded-2xl border p-6 shadow-xs lg:col-span-9 ${cardBg}`}>
         {tab === 'personal' && (
           <div>
@@ -1343,7 +1362,7 @@ function SettingsView({
               </div>
               <div>
                 <h2 className="text-lg font-bold">{name || user.user_id}</h2>
-                <p className="text-xs font-semibold text-violet-600">{user.role === 'admin' ? 'Admin' : user.role === 'editor' ? 'Edit' : 'Employee'} {designation ? `• ${designation}` : ''}</p>
+                <p className="text-xs font-semibold text-violet-600">{isAdmin ? 'Admin' : 'Employee'} {designation ? `• ${designation}` : ''}</p>
                 <p className="text-xs opacity-60">Kalyani Embroidery • ID: {user.user_id}</p>
                 {avatarUrl && (
                   <button type="button" onClick={onRemoveAvatar} className="mt-1 text-xs font-semibold text-red-500 hover:underline">
@@ -1519,6 +1538,7 @@ function SettingsView({
         )}
       </div>
 
+      {/* Change Password Modal */}
       {showChangePwModal && (
         <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setShowChangePwModal(false)}>
           <div onClick={(e) => e.stopPropagation()} className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -1568,10 +1588,10 @@ function SettingsView({
   );
 }
 
+/* ---------------- Main Billing Dashboard (Refrens SaaS Layout) ---------------- */
 function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onOpenTrack }) {
   const { token, user } = session;
   const isAdmin = user.role === 'admin';
-  const canEditAllBusinessData = user.role === 'admin' || user.role === 'editor';
 
   const [activeNav, setActiveNav] = useState('bills'); // 'bills' | 'team' | 'stats' | 'settings'
   const [billTab, setBillTab] = useState('all'); // 'all' | 'received' | 'in_progress' | 'completed' | 'due'
@@ -1670,6 +1690,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     localStorage.setItem(THEME_KEY, next);
   };
 
+  // Keyboard shortcuts: Ctrl+K (search), Alt+N (new bill), Esc (close modals)
   useEffect(() => {
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1679,7 +1700,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       } else if (e.altKey && e.key.toLowerCase() === 'n') {
         e.preventDefault();
         setActiveNav('bills');
-        resetForm();
+        setEditingId(null);
         setShowBillModal(true);
       } else if (e.key === 'Escape') {
         setShowWorkNotifications(false);
@@ -1689,7 +1710,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  });
+  }, []);
 
   useEffect(() => {
     const t = setInterval(() => {
@@ -1699,6 +1720,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     return () => clearInterval(t);
   }, []);
 
+  // Load workers once for filters & assignment
   useEffect(() => {
     request('/api/workers').then(setEmployeeUsers).catch(() => {});
   }, [request]);
@@ -1740,17 +1762,18 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   }, [request]);
 
   const loadWorkStats = useCallback(async () => {
-    if (!canEditAllBusinessData) return;
+    if (!isAdmin) return;
     setLoadingWorkStats(true); setWorkStatsError('');
     try { setWorkStats(await request('/api/work-stats')); }
     catch (err) { if (err.status !== 401) setWorkStatsError(err.message); }
     finally { setLoadingWorkStats(false); }
-  }, [canEditAllBusinessData, request]);
+  }, [isAdmin, request]);
 
   useEffect(() => {
     if (activeNav === 'stats') loadWorkStats();
   }, [activeNav, loadWorkStats]);
 
+  // Visibility-aware polling
   useEffect(() => {
     loadBills();
     const t = setInterval(() => { if (!document.hidden) loadBills(); }, 45000);
@@ -1872,6 +1895,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     );
   };
 
+  // Auto-open tracking link with Bill No + Unique Code pre-filled!
   const getAutoTrackUrl = (bill) => {
     const origin = window.location.protocol === 'file:' ? 'http://localhost:8000' : window.location.origin;
     if (bill && bill.billNo && bill.tracking_code) {
@@ -1918,7 +1942,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     }, 'Open WhatsApp');
   };
 
-  
+  // Start Work (In Progress)
   const updateWorkStatusInProgress = async (bill, workerId = '') => {
     setSavingWorkTracking(true);
     setWorkTrackingError('');
@@ -1926,7 +1950,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     try {
       const updated = await request(`/api/bills/${bill.id}/work-status`, {
         method: 'PUT',
-        body: { status: 'in_progress', workerId: workerId || (canEditAllBusinessData ? '' : user.user_id) },
+        body: { status: 'in_progress', workerId: workerId || (isAdmin ? '' : user.user_id) },
       });
       setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, ...updated } : b));
       setMeasurementBill((b) => b?.id === bill.id ? { ...b, ...updated } : b);
@@ -1939,10 +1963,10 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     }
   };
 
-  
+  // Mark Complete -> Triggers WhatsApp Popup!
   const markWorkComplete = (bill, workerId = '') => {
-    const worker = canEditAllBusinessData ? employeeUsers.find((a) => a.user_id === workerId) : null;
-    if (canEditAllBusinessData && !worker) {
+    const worker = isAdmin ? employeeUsers.find((a) => a.user_id === workerId) : null;
+    if (isAdmin && !worker) {
       setWorkTrackingError('Select the employee who completed this job.');
       return;
     }
@@ -1977,14 +2001,14 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     const target = employeeUsers.find((a) => a.user_id === workEditEmployee);
     if (!target) return setWorkTrackingError('Select a valid employee.');
     requestConfirmation(
-      canEditAllBusinessData ? 'Reassign this job?' : 'Request employee change?',
-      `${measurementBill.name} · Bill #${measurementBill.billNo}: ${canEditAllBusinessData ? `Assign to ${target.name}.` : `Send request to assign to ${target.name}.`}`,
+      isAdmin ? 'Reassign this job?' : 'Request employee change?',
+      `${measurementBill.name} · Bill #${measurementBill.billNo}: ${isAdmin ? `Assign to ${target.name}.` : `Send request to assign to ${target.name}.`}`,
       async () => {
         setSavingWorkTracking(true);
         setWorkTrackingError('');
         setWorkTrackingNotice('');
         try {
-          if (canEditAllBusinessData) {
+          if (isAdmin) {
             const res = await request(`/api/bills/${measurementBill.id}/work-complete`, { method: 'PUT', body: { workerId: target.user_id } });
             setBills((prev) => prev.map((b) => b.id === measurementBill.id ? { ...b, ...res } : b));
             setMeasurementBill((b) => b?.id === measurementBill.id ? { ...b, ...res } : b);
@@ -2003,7 +2027,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           setSavingWorkTracking(false);
         }
       },
-      canEditAllBusinessData ? 'Reassign' : 'Send Request'
+      isAdmin ? 'Reassign' : 'Send Request'
     );
   };
 
@@ -2072,7 +2096,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     }
   };
 
-  
+  // Filtering + Tabbing
   const q = searchTerm.trim().toLowerCase();
   const filteredBills = bills.filter((bill) => {
     const stage = getBillWorkStage(bill);
@@ -2108,7 +2132,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     URL.revokeObjectURL(url);
   };
 
-  
+  // Delivery Reminder logic
   const [todayY, todayM, todayD] = todayDate.split('-').map(Number);
   const reminderLimitDate = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 3));
   const tomorrowDateValue = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 1));
@@ -2167,7 +2191,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const sidebarItems = [
     { id: 'bills', label: 'Bills', icon: <IconBills /> },
     ...(isAdmin ? [{ id: 'team', label: 'Team', icon: <IconUsers /> }] : []),
-    ...(canEditAllBusinessData ? [{ id: 'stats', label: 'কাজের হিসাব', icon: <IconStats /> }] : []),
+    ...(isAdmin ? [{ id: 'stats', label: 'কাজের হিসাব', icon: <IconStats /> }] : []),
     { id: 'settings', label: 'Settings', icon: <IconSettings /> },
   ];
 
@@ -2177,7 +2201,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
   return (
     <div className={`flex min-h-screen flex-col ${isDark ? 'is-dark bg-[#111521] text-gray-100' : 'bg-[#f8f9fc] text-gray-900'}`}>
-      {}
+      {/* Top Refrens-style Purple Navbar */}
       <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-3 bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#6366f1] px-3 text-white shadow-sm sm:px-5">
         <div className="flex items-center gap-3">
           <button
@@ -2194,7 +2218,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           </button>
         </div>
 
-        {}
+        {/* Center Global Search Bar (Ctrl+K) */}
         <div className="relative flex max-w-md flex-1 items-center">
           <span className="pointer-events-none absolute left-3 text-white/70"><IconSearch /></span>
           <input
@@ -2208,7 +2232,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           <span className="pointer-events-none absolute right-2.5 hidden rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 sm:inline">Ctrl K</span>
         </div>
 
-        {}
+        {/* Right Actions */}
         <div className="flex items-center gap-1.5 sm:gap-2.5">
           <HeaderClock />
 
@@ -2230,7 +2254,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             {theme === 'light' ? <IconMoon /> : <IconSun />}
           </button>
 
-          {}
+          {/* Notifications Bell */}
           <div className="relative">
             <button
               type="button"
@@ -2276,7 +2300,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             )}
           </div>
 
-          {}
+          {/* User Avatar Button */}
           <button
             type="button"
             onClick={() => setActiveNav('settings')}
@@ -2291,9 +2315,9 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       </header>
 
-      {}
+      {/* Body Layout: Slim Refrens Left Sidebar + Main Workspace */}
       <div className="flex flex-1">
-        {}
+        {/* Desktop Sidebar */}
         <aside className={`hidden w-16 shrink-0 flex-col items-center justify-between border-r py-4 md:flex ${isDark ? 'border-gray-800 bg-[#151927]' : 'border-gray-200 bg-white'}`}>
           <div className="flex flex-col items-center gap-2">
             <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-gray-900 text-xs font-bold text-white shadow-xs" title="Kalyani Embroidery">
@@ -2329,7 +2353,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           </button>
         </aside>
 
-        {}
+        {/* Mobile Nav Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 bg-slate-950/50 md:hidden" onClick={() => setMobileMenuOpen(false)}>
             <div onClick={(e) => e.stopPropagation()} className={`flex h-full w-64 flex-col justify-between p-4 shadow-2xl ${isDark ? 'bg-[#151927] text-white' : 'bg-white text-gray-900'}`}>
@@ -2365,13 +2389,13 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           </div>
         )}
 
-        {}
+        {/* Main Workspace Content */}
         <main className="min-w-0 flex-1 p-4 sm:p-6">
           {error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
 
           {activeNav === 'bills' && (
             <div className="space-y-5">
-              {}
+              {/* Top Row: Title + "+ Create New" pink button (Refrens style) */}
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <h1 className="text-xl font-bold">Bills & Orders</h1>
@@ -2417,7 +2441,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 </div>
               </div>
 
-              {}
+              {/* Collapsible Filters Bar (Refrens style) */}
               <div className={`rounded-xl border px-4 py-2.5 ${cardBg}`}>
                 <div className="flex items-center justify-between">
                   <button
@@ -2457,7 +2481,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 )}
               </div>
 
-              {}
+              {/* KPI Summary Strip */}
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                 <div className={`rounded-xl border p-4 ${cardBg}`}>
                   <p className="text-xs font-medium opacity-65">Showing Bills</p>
@@ -2473,7 +2497,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 </div>
               </div>
 
-              {}
+              {/* Bills Table */}
               <div className={`overflow-hidden rounded-2xl border shadow-xs ${cardBg}`}>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs whitespace-nowrap sm:text-sm">
@@ -2546,7 +2570,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                                 {!bill.work_completed_by && (
                                   <button
                                     type="button"
-                                    onClick={() => canEditAllBusinessData ? setMeasurementBill(bill) : markWorkComplete(bill)}
+                                    onClick={() => isAdmin ? setMeasurementBill(bill) : markWorkComplete(bill)}
                                     disabled={savingWorkTracking}
                                     className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                                   >
@@ -2564,7 +2588,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                                 )}
                                 <button type="button" onClick={() => sendWhatsApp(bill)} className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100">WhatsApp</button>
                                 <button type="button" onClick={() => handleEdit(bill)} className="rounded-lg border border-gray-300 px-2.5 py-1 text-xs font-semibold hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-white/5">Edit</button>
-                                {canEditAllBusinessData && (
+                                {isAdmin && (
                                   <button type="button" onClick={() => handleDeleteBill(bill.id)} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100">Delete</button>
                                 )}
                               </div>
@@ -2590,7 +2614,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             <TeamManagementView request={request} currentUserId={user.user_id} theme={theme} />
           )}
 
-          {activeNav === 'stats' && canEditAllBusinessData && (
+          {activeNav === 'stats' && isAdmin && (
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
@@ -2620,7 +2644,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                         <tr key={`${entry.work_date}-${entry.worker_id}`}>
                           <td className="px-5 py-3 font-mono text-xs">{entry.work_date}</td>
                           <td className="px-5 py-3 font-semibold">{entry.worker_name}</td>
-                          <td className="px-5 py-3 text-xs">{entry.worker_role === 'admin' ? 'Admin' : entry.worker_role === 'editor' ? 'Edit' : 'Employee'}</td>
+                          <td className="px-5 py-3 text-xs">{entry.worker_role === 'admin' ? 'Admin' : 'Employee'}</td>
                           <td className="px-5 py-3 text-right font-bold text-violet-600">{entry.job_count}</td>
                         </tr>
                       ))}
@@ -2652,7 +2676,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </main>
       </div>
 
-      {}
+      {/* Create / Edit Bill Modal */}
       {showBillModal && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setShowBillModal(false)}>
           <div onClick={(e) => e.stopPropagation()} className={`pop-in relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border shadow-2xl ${cardBg}`}>
@@ -2700,7 +2724,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 </div>
               </div>
 
-              {}
+              {/* Item Picker */}
               <div ref={itemPickerRef} className="relative">
                 <label className="mb-1 block text-xs font-semibold">Items & Quantity</label>
                 <button type="button" onClick={() => setShowItemOptions(!showItemOptions)} className="ref-input flex items-center justify-between text-left">
@@ -2727,7 +2751,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 )}
               </div>
 
-              {}
+              {/* Garment Measurements */}
               <div ref={measurementPickerRef}>
                 <button type="button" onClick={() => setShowMeasurementOptions(!showMeasurementOptions)} className="ref-input flex items-center justify-between text-left font-semibold">
                   <span>পোশাকের মাপ (ইঞ্চি)</span>
@@ -2784,7 +2808,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
-      {}
+      {/* Measurements & Work Status Modal */}
       {measurementBill && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setMeasurementBill(null)}>
           <div onClick={(e) => e.stopPropagation()} className={`pop-in max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -2808,9 +2832,9 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
               {!measurementBill.work_completed_by && (
                 <div className="mt-3 space-y-3 border-t border-gray-200/60 pt-3">
-                  {}
+                  {/* Optional: Mark In Progress */}
                   <div className="flex flex-wrap items-end gap-2">
-                    {canEditAllBusinessData && (
+                    {isAdmin && (
                       <label className="flex-1 text-xs font-semibold">
                         Assign / Start Work
                         <select value={workStartEmployee} onChange={(e) => setWorkStartEmployee(e.target.value)} className="ref-input mt-1 py-1.5 text-xs">
@@ -2829,21 +2853,21 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                     </button>
                   </div>
 
-                  {}
+                  {/* Mark Complete -> Opens WhatsApp Popup */}
                   <div className="space-y-2 border-t border-gray-200/60 pt-3">
-                    {canEditAllBusinessData && (
+                    {isAdmin && (
                       <label className="block text-xs font-semibold">
                         Who completed this job?
                         <select value={workCompleteEmployee} onChange={(e) => setWorkCompleteEmployee(e.target.value)} className="ref-input mt-1 py-1.5 text-xs">
-                          <option value="">Select staff member</option>
-                          {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name} ({w.role === 'admin' ? 'Admin' : w.role === 'editor' ? 'Edit' : 'Employee'})</option>)}
+                          <option value="">Select employee or admin</option>
+                          {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name} ({w.role})</option>)}
                         </select>
                       </label>
                     )}
                     <button
                       type="button"
                       onClick={() => markWorkComplete(measurementBill, workCompleteEmployee)}
-                      disabled={savingWorkTracking || (canEditAllBusinessData && !workCompleteEmployee)}
+                      disabled={savingWorkTracking || (isAdmin && !workCompleteEmployee)}
                       className="w-full rounded-xl bg-emerald-600 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                     >
                       {savingWorkTracking ? 'Saving…' : '✓ Mark Complete'}
@@ -2871,7 +2895,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                       <button
                         type="button"
                         onClick={() => { setWorkEditEmployee(measurementBill.work_completed_by); setWorkEditMode(true); }}
-                        disabled={savingWorkTracking || (!canEditAllBusinessData && Boolean(measurementBill.work_change_requested_to))}
+                        disabled={savingWorkTracking || (!isAdmin && Boolean(measurementBill.work_change_requested_to))}
                         className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-40"
                       >
                         ✎ Edit Assigned Employee
@@ -2880,11 +2904,11 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                   ) : (
                     <div className="space-y-2">
                       <select value={workEditEmployee} onChange={(e) => setWorkEditEmployee(e.target.value)} className="ref-input py-1.5 text-xs">
-                        {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name} ({w.role === 'admin' ? 'Admin' : w.role === 'editor' ? 'Edit' : 'Employee'})</option>)}
+                        {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name} ({w.role})</option>)}
                       </select>
                       <div className="flex gap-2">
                         <button type="button" onClick={submitWorkChange} disabled={savingWorkTracking || !workEditEmployee || workEditEmployee === measurementBill.work_completed_by} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
-                          {canEditAllBusinessData ? 'Save Changes' : 'Request Approval'}
+                          {isAdmin ? 'Save Changes' : 'Request Approval'}
                         </button>
                         <button type="button" onClick={() => setWorkEditMode(false)} className="rounded-lg border px-3 py-1.5 text-xs font-semibold">Cancel</button>
                       </div>
@@ -2915,7 +2939,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
-      {}
+      {/* Order Ready WhatsApp Popup (Send Now / Send Later) */}
       {readyWhatsAppBill && (
         <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
           <div role="dialog" aria-modal="true" className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -2950,7 +2974,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
-      {}
+      {/* Pending Work Change Request Popup */}
       {activeWorkChangeRequest && (
         <div className="fixed inset-0 z-[135] flex items-center justify-center bg-slate-950/65 p-4">
           <div className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -2964,7 +2988,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
-      {}
+      {/* Delivery Reminder Popup */}
       {activeDeliveryAlert && (
         <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/65 p-4">
           <div className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -2989,7 +3013,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
-      {}
+      {/* Toast Notification */}
       {incomingWorkActivity && (
         <div className={`pop-in fixed bottom-5 right-5 z-[120] w-80 rounded-2xl border p-4 shadow-2xl ${cardBg}`}>
           <div className="flex items-start justify-between gap-2">
@@ -3017,7 +3041,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   );
 }
 
-
+/* ---------------- Root App ---------------- */
 function App() {
   const [viewMode, setViewMode] = useState(() =>
     window.location.pathname === '/track' ? 'track' : 'app'
@@ -3096,8 +3120,46 @@ function App() {
   );
 }
 
+class AppErrorBoundary extends React.Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+  static getDerivedStateFromError(error) {
+    return { error };
+  }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-[#f8f9fc] p-6">
+          <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 shadow-xl">
+            <h2 className="text-lg font-bold text-red-700">Something went wrong</h2>
+            <p className="mt-2 text-xs text-gray-600">{String(this.state.error.message || this.state.error)}</p>
+            <button
+              type="button"
+              onClick={() => {
+                localStorage.removeItem(TOKEN_KEY);
+                localStorage.removeItem(USER_KEY);
+                window.location.reload();
+              }}
+              className="mt-4 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
+            >
+              Reset Session & Reload
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 const root = ReactDOM.createRoot(document.getElementById('root'));
-root.render(<App />);
+root.render(
+  <AppErrorBoundary>
+    <App />
+  </AppErrorBoundary>
+);
 </script>
 </body>
 </html>
