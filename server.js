@@ -1,11 +1,5 @@
 'use strict';
 
-/*
- * Kalyani Embroidery - Bill Management API
- *
- * Secrets are read only from environment variables. Nothing secret is ever
- * sent to the browser. See .env.example for the full list.
- */
 
 const path = require('path');
 const crypto = require('crypto');
@@ -25,7 +19,6 @@ function requiredSecret(name, minLength) {
   return value;
 }
 
-// Used for HMAC of email OTPs and internal signing. Keep it stable.
 const APP_SECRET = requiredSecret('APP_SECRET', 32);
 
 const MINUTE = 60 * 1000;
@@ -37,9 +30,7 @@ const MIN_PASSWORD = 8;
 const MAX_PASSWORD = 128;
 
 const LIMITS = {
-  // Wrong password for an account: 5 failures in 15 min -> locked for 10 min.
   account: { max: 5, windowMs: 15 * MINUTE, blockMs: 10 * MINUTE },
-  // All failures from one IP. High on purpose: shop staff often share one NAT IP.
   ip: { max: 100, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE },
   otpSend: { max: 5, windowMs: 60 * MINUTE, blockMs: 60 * MINUTE },
   otpSendIp: { max: 30, windowMs: 60 * MINUTE, blockMs: 60 * MINUTE },
@@ -128,7 +119,7 @@ const ACTIVITY_COLUMNS = [
   ['target_worker_name', "TEXT DEFAULT ''"],
 ];
 
-let DUMMY_HASH = null; // used to equalise timing for unknown user IDs
+let DUMMY_HASH = null;
 
 async function initDb() {
   await dbRun(`CREATE TABLE IF NOT EXISTS users (
@@ -221,7 +212,6 @@ async function backfillTrackingCodes() {
   );
 }
 
-// Normalize legacy mixed-case user_ids (e.g. "Samaresh" -> "samaresh") so lookups stay consistent.
 async function normalizeLegacyUserIds() {
   const rows = await dbAll('SELECT user_id FROM users');
   for (const row of rows) {
@@ -240,7 +230,6 @@ async function normalizeLegacyUserIds() {
   }
 }
 
-// Older versions could store plaintext passwords. Hash them in place so the DB holds no plaintext.
 async function migrateLegacyPasswords() {
   const rows = await dbAll('SELECT user_id, password FROM users');
   for (const row of rows) {
@@ -252,7 +241,6 @@ async function migrateLegacyPasswords() {
   }
 }
 
-// Seeds the first admin only when the users table is empty. Deleting an account never re-creates it.
 async function seedInitialAdmin() {
   const count = Number((await dbGet('SELECT COUNT(*) AS n FROM users')).n);
   if (count > 0) return;
@@ -481,7 +469,6 @@ async function logActivity({
 }
 
 async function sendOtpEmail(toEmail, userName, otp) {
-  // The OTP is kept out of the subject line, since subjects show on lock screens.
   const subject = 'Kalyani Embroidery - Password reset code';
   const html = `
     <div style="font-family:sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e4d5bf;border-radius:12px;">
@@ -528,7 +515,6 @@ async function sendOtpEmail(toEmail, userName, otp) {
   }
 
   if (!IS_PROD) {
-    // Development only. The OTP is never logged in production.
     console.log(`[DEV OTP] ${userName} <${toEmail}> : ${otp}  (no email provider configured)`);
     return;
   }
@@ -546,12 +532,10 @@ app.use((req, res, next) => {
 
 const CSP = [
   "default-src 'self'",
-  // 'unsafe-inline' and 'unsafe-eval' are needed by the in-browser Babel and Tailwind CDN.
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob:",
-  // connect-src 'self' is the key control: a session-replay script cannot send recordings to a third-party server.
   "connect-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
@@ -570,7 +554,6 @@ app.use((req, res, next) => {
   next();
 });
 
-// Only explicitly listed origins may call the API cross-origin. The app itself is same-origin.
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 app.use('/api', (req, res, next) => {
   const origin = req.headers.origin;
@@ -767,14 +750,12 @@ app.post('/api/forgot-password/send', ah(async (req, res) => {
            created_at = excluded.created_at`,
         [user.user_id, sec.hashOtp(APP_SECRET, user.user_id, otp), now + OTP_TTL_MS, now]
       );
-      // Not awaited, so the response time does not reveal whether the account exists.
       sendOtpEmail(user.email, user.name, otp).catch((err) =>
         console.error('[OTP] email send failed:', err.message)
       );
     }
   }
 
-  // Same answer whether or not the account exists.
   res.json({ message: GENERIC_OTP_MESSAGE });
 }));
 
@@ -813,7 +794,6 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
     return res.status(400).json({ detail: GENERIC_OTP_INVALID });
   }
 
-  // OTP is single-use. Changing the password signs out every existing session.
   await dbRun('DELETE FROM otp_codes WHERE user_id = ?', [user.user_id]);
   await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
     await sec.hashPassword(password),
@@ -821,7 +801,7 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
   ]);
   await revokeSessions(user.user_id);
   await clearFailures(`otp-verify:${user.user_id}`);
-  await clearFailures(`acct:${user.user_id}`); // proved inbox ownership, so lift the login lock
+  await clearFailures(`acct:${user.user_id}`);
   res.json({ message: 'Password reset successfully! You can now sign in.' });
 }));
 
@@ -873,6 +853,54 @@ app.post('/api/users', authRequired, adminOnly, ah(async (req, res) => {
     target_worker_name: candidateId,
   });
   res.json({ user_id: candidateId, name, role, email, phone: phoneDigits, designation });
+}));
+
+app.put('/api/users/:id/profile', authRequired, adminOnly, ah(async (req, res) => {
+  const target = await dbGet(
+    'SELECT user_id, name, role FROM users WHERE user_id = ?',
+    [req.params.id]
+  );
+  if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (target.user_id === 'samaresh' && !sec.isOwnerRole(req.user.role)) {
+    return res.status(403).json({ detail: 'Only the owner can edit the owner profile.' });
+  }
+  if (!sec.isOwnerRole(req.user.role) && target.role !== 'employee') {
+    return res.status(403).json({ detail: 'Only the owner can edit an admin profile.' });
+  }
+
+  const name = String(req.body.name ?? '').trim();
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  const phoneDigits = String(req.body.phone ?? '').replace(/\D/g, '').replace(/^91(?=[0-9]{10}$)/, '');
+  const designation = String(req.body.designation ?? '').trim().slice(0, 80);
+  const password = String(req.body.password ?? '');
+
+  if (!isValidName(name)) return res.status(400).json({ detail: 'Name must contain only letters and spaces' });
+  if (email && !isValidEmail(email)) return res.status(400).json({ detail: 'Please enter a valid email address' });
+  if (phoneDigits && !/^\d{10}$/.test(phoneDigits)) {
+    return res.status(400).json({ detail: 'Phone must be 10 digits (India only)' });
+  }
+  if (password && !isValidPassword(password)) {
+    return res.status(400).json({ detail: `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
+  }
+
+  await dbRun(
+    'UPDATE users SET name = ?, email = ?, phone = ?, designation = ? WHERE user_id = ?',
+    [name, email, phoneDigits, designation, target.user_id]
+  );
+  if (password) {
+    await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
+      await sec.hashPassword(password),
+      target.user_id,
+    ]);
+    await revokeSessions(target.user_id);
+  }
+  await logActivity({
+    event_type: 'user_profile_updated',
+    actor_id: req.user.user_id,
+    actor_name: req.user.name,
+    customer_name: target.user_id,
+  });
+  res.json({ user_id: target.user_id, name, email, phone: phoneDigits, designation });
 }));
 
 app.put('/api/users/:id', authRequired, adminOnly, ah(async (req, res) => {
@@ -932,8 +960,6 @@ app.put('/api/users/:id/email', authRequired, ah(async (req, res) => {
   const target = await dbGet('SELECT user_id, password FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
 
-  // Changing your own email needs your current password. Otherwise a hijacked session could
-  // point the account at an attacker's inbox and then reset the password.
   if (isSelf) {
     const ok = await sec.verifyPassword(String(req.body.currentPassword ?? ''), target.password);
     if (!ok) return res.status(403).json({ detail: 'Current password is incorrect' });
@@ -1314,7 +1340,6 @@ app.post('/api/bills/:id/work-change-response', authRequired, ah(async (req, res
   }
 
   const isAdmin = sec.isAdminOrOwner(req.user.role);
-  // Only the current employee or an admin may answer. The requester may not approve their own request.
   if (!isAdmin && bill.work_completed_by !== req.user.user_id) {
     return res.status(403).json({ detail: 'Only the current employee or an admin can respond to this request' });
   }
@@ -1377,7 +1402,6 @@ app.get('/api/work-stats', authRequired, adminOnly, ah(async (req, res) => {
   res.json(rows);
 }));
 
-// Public customer tracking endpoint (no login required, exact Bill No + Unique Code match, rate-limited).
 app.post('/api/public/track', ah(async (req, res) => {
   const ip = clientIp(req);
   const ipKey = `track-ip:${ip}`;
@@ -1431,7 +1455,6 @@ app.post('/api/public/track', ah(async (req, res) => {
   });
 }));
 
-// Unknown API paths get JSON 404 instead of the HTML page.
 app.use('/api', (req, res) => res.status(404).json({ detail: 'Not found' }));
 
 app.get(/.*/, (req, res) => {
