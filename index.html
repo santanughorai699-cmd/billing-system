@@ -634,6 +634,8 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
     }
   }, []);
 
+  const [justPaidBanner, setJustPaidBanner] = useState(false);
+
   // Automatically look up if customer opened the WhatsApp auto-link (/track?billNo=...&code=...)
   useEffect(() => {
     if (!autoCheckedRef.current && initialBillNo && initialCode) {
@@ -641,6 +643,25 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
       runLookup(initialBillNo, initialCode);
     }
   }, [initialBillNo, initialCode, runLookup]);
+
+  // Auto-refresh status every 6 seconds while due > 0 so "Payment Done" appears automatically once recorded
+  useEffect(() => {
+    if (!result || Number(result.pending) <= 0) return;
+    const t = setInterval(async () => {
+      if (document.hidden) return;
+      try {
+        const fresh = await api('/api/public/track', {
+          method: 'POST',
+          body: { billNo: result.billNo, code: code.trim().toUpperCase() },
+        });
+        if (Number(fresh.pending) <= 0 && Number(result.pending) > 0) {
+          setJustPaidBanner(true);
+        }
+        setResult(fresh);
+      } catch {}
+    }, 6000);
+    return () => clearInterval(t);
+  }, [result, code]);
 
   const handleSubmit = (e) => {
     e.preventDefault();
@@ -796,7 +817,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                   <p className="text-sm font-bold text-gray-900">₹{result.amount}</p>
                 </div>
                 <div>
-                  <p className="text-[11px] text-gray-500">Advance</p>
+                  <p className="text-[11px] text-gray-500">Paid / জমা</p>
                   <p className="text-sm font-bold text-emerald-600">₹{result.down}</p>
                 </div>
                 <div>
@@ -806,6 +827,27 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                   </p>
                 </div>
               </div>
+
+              {Number(result.pending) <= 0 && (
+                <div className="pop-in mt-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-center shadow-xs">
+                  <div className="mx-auto mb-1.5 flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-xl font-bold text-white shadow">
+                    ✓
+                  </div>
+                  <p className="text-base font-extrabold text-emerald-800">
+                    {justPaidBanner ? '🎉 Payment Done! পেমেন্ট সম্পন্ন হয়েছে' : '✅ Payment Done (সম্পূর্ণ পরিশোধিত)'}
+                  </p>
+                  <p className="mt-0.5 text-xs text-emerald-700">
+                    মোট ₹{result.amount} টাকা পরিশোধ হয়েছে — কোনো বাকি নেই।
+                  </p>
+                  {(result.last_payment_method || result.last_payment_ref || result.last_payment_at) && (
+                    <p className="mt-1.5 text-[11px] text-emerald-700/90">
+                      {result.last_payment_method ? `Method: ${result.last_payment_method}` : ''}
+                      {result.last_payment_ref ? ` · Ref: ${result.last_payment_ref}` : ''}
+                      {result.last_payment_at ? ` · ${formatDateDDMMYY(result.last_payment_at)}` : ''}
+                    </p>
+                  )}
+                </div>
+              )}
 
               {Number(result.pending) > 0 && (
                 <div className="mt-4 rounded-xl border border-violet-200 bg-white p-4 text-center">
@@ -1933,6 +1975,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [payUpiOverride, setPayUpiOverride] = useState(() => localStorage.getItem('bbs_shop_upi_id') || '');
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState('');
+  const [paymentDoneAlert, setPaymentDoneAlert] = useState(null);
 
   const [employeeUsers, setEmployeeUsers] = useState([]);
   const [workTrackingError, setWorkTrackingError] = useState('');
@@ -2086,6 +2129,12 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     const t = setTimeout(() => setIncomingWorkActivity(null), 6500);
     return () => clearTimeout(t);
   }, [incomingWorkActivity]);
+
+  useEffect(() => {
+    if (!paymentDoneAlert) return;
+    const t = setTimeout(() => setPaymentDoneAlert(null), 7000);
+    return () => clearTimeout(t);
+  }, [paymentDoneAlert]);
 
   const resetForm = () => {
     setEditingId(null);
@@ -2272,6 +2321,15 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       });
       setBills((prev) => prev.map((b) => (b.id === paymentBill.id ? { ...b, ...updated } : b)));
       setMeasurementBill((b) => (b?.id === paymentBill.id ? { ...b, ...updated } : b));
+      const remaining = Math.max(0, Number(updated.pending) || 0);
+      setPaymentDoneAlert({
+        name: paymentBill.name,
+        billNo: paymentBill.billNo,
+        paidNow: amt,
+        remaining,
+        method: payMethodInput,
+        fullPaid: remaining <= 0,
+      });
       await loadWorkActivity();
       setPaymentBill(null);
     } catch (err) {
@@ -2938,8 +2996,10 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                                     📩 Ready Msg বাকি
                                   </button>
                                 )}
-                                {Number(bill.pending) > 0 && (
+                                {Number(bill.pending) > 0 ? (
                                   <button type="button" onClick={() => openPaymentModal(bill)} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100">💳 Pay / UPI</button>
+                                ) : (
+                                  <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">✓ Payment Done</span>
                                 )}
                                 <button type="button" onClick={() => sendWhatsApp(bill)} className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100">WhatsApp</button>
                                 <button type="button" onClick={() => handleEdit(bill)} className="rounded-lg border border-gray-300 px-2.5 py-1 text-xs font-semibold hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-white/5">Edit</button>
@@ -3451,6 +3511,25 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
               <button type="button" onClick={() => setDismissedDeliveryAlertIds((s) => new Set(s).add(activeDeliveryAlert.id))} className="flex-1 rounded-xl border py-2 text-xs font-semibold">Dismiss</button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Automatic Payment Done Confirmation Banner */}
+      {paymentDoneAlert && (
+        <div className="pop-in fixed bottom-5 left-5 z-[130] w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-emerald-950 shadow-2xl">
+          <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-sm font-bold text-white">✓</span>
+              <p className="text-sm font-extrabold text-emerald-800">
+                {paymentDoneAlert.fullPaid ? 'Payment Done! ✅' : 'Payment Recorded ✅'}
+              </p>
+            </div>
+            <button type="button" onClick={() => setPaymentDoneAlert(null)} className="text-xs text-emerald-700 hover:opacity-100">✕</button>
+          </div>
+          <p className="mt-1.5 text-xs leading-relaxed text-emerald-900">
+            <strong>{paymentDoneAlert.name}</strong> (Bill #{paymentDoneAlert.billNo}) — ₹{paymentDoneAlert.paidNow} ({paymentDoneAlert.method}) জমা হয়েছে।{' '}
+            {paymentDoneAlert.fullPaid ? 'সব টাকা পরিশোধ সম্পন্ন!' : `বাকি আছে: ₹${paymentDoneAlert.remaining}`}
+          </p>
         </div>
       )}
 
