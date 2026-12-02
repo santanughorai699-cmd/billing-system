@@ -1,5 +1,11 @@
 'use strict';
 
+/*
+ * Kalyani Embroidery - Bill Management API
+ *
+ * Secrets are read only from environment variables. Nothing secret is ever
+ * sent to the browser. See .env.example for the full list.
+ */
 
 const path = require('path');
 const crypto = require('crypto');
@@ -19,6 +25,7 @@ function requiredSecret(name, minLength) {
   return value;
 }
 
+// Used for HMAC of email OTPs and internal signing. Keep it stable.
 const APP_SECRET = requiredSecret('APP_SECRET', 32);
 
 const MINUTE = 60 * 1000;
@@ -30,7 +37,9 @@ const MIN_PASSWORD = 8;
 const MAX_PASSWORD = 128;
 
 const LIMITS = {
+  // Wrong password for an account: 5 failures in 15 min -> locked for 10 min.
   account: { max: 5, windowMs: 15 * MINUTE, blockMs: 10 * MINUTE },
+  // All failures from one IP. High on purpose: shop staff often share one NAT IP.
   ip: { max: 100, windowMs: 15 * MINUTE, blockMs: 15 * MINUTE },
   otpSend: { max: 5, windowMs: 60 * MINUTE, blockMs: 60 * MINUTE },
   otpSendIp: { max: 30, windowMs: 60 * MINUTE, blockMs: 60 * MINUTE },
@@ -107,6 +116,9 @@ const BILL_COLUMNS = [
   ['work_change_requested_at', "TEXT DEFAULT ''"],
   ['tracking_code', "TEXT DEFAULT ''"],
   ['ready_whatsapp_sent', 'INTEGER NOT NULL DEFAULT 0'],
+  ['last_payment_ref', "TEXT DEFAULT ''"],
+  ['last_payment_method', "TEXT DEFAULT ''"],
+  ['last_payment_at', "TEXT DEFAULT ''"],
 ];
 
 const ACTIVITY_COLUMNS = [
@@ -119,7 +131,7 @@ const ACTIVITY_COLUMNS = [
   ['target_worker_name', "TEXT DEFAULT ''"],
 ];
 
-let DUMMY_HASH = null;
+let DUMMY_HASH = null; // used to equalise timing for unknown user IDs
 
 async function initDb() {
   await dbRun(`CREATE TABLE IF NOT EXISTS users (
@@ -184,7 +196,6 @@ async function initDb() {
   await backfillTrackingCodes();
   await normalizeLegacyUserIds();
   await migrateLegacyPasswords();
-  await dbRun("UPDATE users SET role = 'owner' WHERE LOWER(TRIM(user_id)) = 'samaresh'");
   await seedInitialAdmin();
   DUMMY_HASH = await sec.hashPassword(sec.randomToken());
 }
@@ -212,6 +223,7 @@ async function backfillTrackingCodes() {
   );
 }
 
+// Normalize legacy mixed-case user_ids (e.g. "Samaresh" -> "samaresh") so lookups stay consistent.
 async function normalizeLegacyUserIds() {
   const rows = await dbAll('SELECT user_id FROM users');
   for (const row of rows) {
@@ -230,6 +242,7 @@ async function normalizeLegacyUserIds() {
   }
 }
 
+// Older versions could store plaintext passwords. Hash them in place so the DB holds no plaintext.
 async function migrateLegacyPasswords() {
   const rows = await dbAll('SELECT user_id, password FROM users');
   for (const row of rows) {
@@ -241,6 +254,7 @@ async function migrateLegacyPasswords() {
   }
 }
 
+// Seeds the first admin only when the users table is empty. Deleting an account never re-creates it.
 async function seedInitialAdmin() {
   const count = Number((await dbGet('SELECT COUNT(*) AS n FROM users')).n);
   if (count > 0) return;
@@ -254,7 +268,7 @@ async function seedInitialAdmin() {
   }
   await dbRun(
     'INSERT INTO users (user_id, name, password, role, email) VALUES (?, ?, ?, ?, ?)',
-    [adminId, process.env.INITIAL_ADMIN_NAME || 'Admin', await sec.hashPassword(password), adminId === 'samaresh' ? 'owner' : 'admin', '']
+    [adminId, process.env.INITIAL_ADMIN_NAME || 'Admin', await sec.hashPassword(password), 'admin', '']
   );
   console.log(`[SETUP] Created initial admin "${adminId}".`);
 }
@@ -469,6 +483,7 @@ async function logActivity({
 }
 
 async function sendOtpEmail(toEmail, userName, otp) {
+  // The OTP is kept out of the subject line, since subjects show on lock screens.
   const subject = 'Kalyani Embroidery - Password reset code';
   const html = `
     <div style="font-family:sans-serif;max-width:480px;margin:auto;padding:24px;border:1px solid #e4d5bf;border-radius:12px;">
@@ -515,6 +530,7 @@ async function sendOtpEmail(toEmail, userName, otp) {
   }
 
   if (!IS_PROD) {
+    // Development only. The OTP is never logged in production.
     console.log(`[DEV OTP] ${userName} <${toEmail}> : ${otp}  (no email provider configured)`);
     return;
   }
@@ -532,10 +548,12 @@ app.use((req, res, next) => {
 
 const CSP = [
   "default-src 'self'",
+  // 'unsafe-inline' and 'unsafe-eval' are needed by the in-browser Babel and Tailwind CDN.
   "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://unpkg.com https://cdn.jsdelivr.net https://cdnjs.cloudflare.com https://cdn.tailwindcss.com",
   "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
   "font-src 'self' https://fonts.gstatic.com data:",
   "img-src 'self' data: blob:",
+  // connect-src 'self' is the key control: a session-replay script cannot send recordings to a third-party server.
   "connect-src 'self'",
   "object-src 'none'",
   "base-uri 'self'",
@@ -554,6 +572,7 @@ app.use((req, res, next) => {
   next();
 });
 
+// Only explicitly listed origins may call the API cross-origin. The app itself is same-origin.
 const allowedOrigins = (process.env.ALLOWED_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
 app.use('/api', (req, res, next) => {
   const origin = req.headers.origin;
@@ -583,7 +602,7 @@ const authRequired = ah(async (req, res, next) => {
   req.user = {
     user_id: row.user_id,
     name: row.name,
-    role: row.user_id === 'samaresh' ? 'owner' : row.role,
+    role: row.role,
     email: row.email || '',
     phone: row.phone || '',
     designation: row.designation || '',
@@ -593,15 +612,8 @@ const authRequired = ah(async (req, res, next) => {
 });
 
 function adminOnly(req, res, next) {
-  if (!req.user || !sec.isAdminOrOwner(req.user.role)) {
+  if (!req.user || req.user.role !== 'admin') {
     return res.status(403).json({ detail: 'Admin access required.' });
-  }
-  next();
-}
-
-function ownerOnly(req, res, next) {
-  if (!req.user || !sec.isOwnerRole(req.user.role)) {
-    return res.status(403).json({ detail: 'Owner access required.' });
   }
   next();
 }
@@ -750,12 +762,14 @@ app.post('/api/forgot-password/send', ah(async (req, res) => {
            created_at = excluded.created_at`,
         [user.user_id, sec.hashOtp(APP_SECRET, user.user_id, otp), now + OTP_TTL_MS, now]
       );
+      // Not awaited, so the response time does not reveal whether the account exists.
       sendOtpEmail(user.email, user.name, otp).catch((err) =>
         console.error('[OTP] email send failed:', err.message)
       );
     }
   }
 
+  // Same answer whether or not the account exists.
   res.json({ message: GENERIC_OTP_MESSAGE });
 }));
 
@@ -794,6 +808,7 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
     return res.status(400).json({ detail: GENERIC_OTP_INVALID });
   }
 
+  // OTP is single-use. Changing the password signs out every existing session.
   await dbRun('DELETE FROM otp_codes WHERE user_id = ?', [user.user_id]);
   await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
     await sec.hashPassword(password),
@@ -801,21 +816,17 @@ app.post('/api/forgot-password/reset', ah(async (req, res) => {
   ]);
   await revokeSessions(user.user_id);
   await clearFailures(`otp-verify:${user.user_id}`);
-  await clearFailures(`acct:${user.user_id}`);
+  await clearFailures(`acct:${user.user_id}`); // proved inbox ownership, so lift the login lock
   res.json({ message: 'Password reset successfully! You can now sign in.' });
 }));
 
 app.get('/api/users', authRequired, adminOnly, ah(async (req, res) => {
-  const rows = await dbAll(
-    "SELECT user_id, name, CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 'owner' ELSE role END AS role, email, phone, designation FROM users ORDER BY CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, name ASC"
-  );
+  const rows = await dbAll('SELECT user_id, name, role, email, phone, designation FROM users ORDER BY rowid ASC');
   res.json(rows);
 }));
 
 app.get('/api/workers', authRequired, ah(async (req, res) => {
-  const workers = await dbAll(
-    "SELECT user_id, name, CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 'owner' ELSE role END AS role, designation FROM users ORDER BY CASE WHEN LOWER(TRIM(user_id)) = 'samaresh' THEN 0 WHEN role = 'admin' THEN 1 ELSE 2 END, name ASC"
-  );
+  const workers = await dbAll('SELECT user_id, name, role, designation FROM users ORDER BY name ASC');
   res.json(workers);
 }));
 
@@ -823,11 +834,7 @@ app.post('/api/users', authRequired, adminOnly, ah(async (req, res) => {
   const name = String(req.body.name ?? '').trim();
   const email = String(req.body.email ?? '').trim().toLowerCase();
   const password = String(req.body.password ?? '');
-  const requestedRole = req.body.role === 'admin' ? 'admin' : 'employee';
-  if (requestedRole === 'admin' && !sec.isOwnerRole(req.user.role)) {
-    return res.status(403).json({ detail: 'Only the owner can create an admin account.' });
-  }
-  const role = requestedRole;
+  const role = req.body.role === 'admin' ? 'admin' : 'employee';
   const designation = String(req.body.designation ?? '').trim().slice(0, 80);
   const phoneDigits = String(req.body.phone ?? '').replace(/\D/g, '').replace(/^91(?=[0-9]{10}$)/, '');
 
@@ -855,63 +862,11 @@ app.post('/api/users', authRequired, adminOnly, ah(async (req, res) => {
   res.json({ user_id: candidateId, name, role, email, phone: phoneDigits, designation });
 }));
 
-app.put('/api/users/:id/profile', authRequired, adminOnly, ah(async (req, res) => {
-  const target = await dbGet(
-    'SELECT user_id, name, role FROM users WHERE user_id = ?',
-    [req.params.id]
-  );
-  if (!target) return res.status(404).json({ detail: 'User not found' });
-  if (target.user_id === 'samaresh' && !sec.isOwnerRole(req.user.role)) {
-    return res.status(403).json({ detail: 'Only the owner can edit the owner profile.' });
-  }
-  if (!sec.isOwnerRole(req.user.role) && target.role !== 'employee') {
-    return res.status(403).json({ detail: 'Only the owner can edit an admin profile.' });
-  }
-
-  const name = String(req.body.name ?? '').trim();
-  const email = String(req.body.email ?? '').trim().toLowerCase();
-  const phoneDigits = String(req.body.phone ?? '').replace(/\D/g, '').replace(/^91(?=[0-9]{10}$)/, '');
-  const designation = String(req.body.designation ?? '').trim().slice(0, 80);
-  const password = String(req.body.password ?? '');
-
-  if (!isValidName(name)) return res.status(400).json({ detail: 'Name must contain only letters and spaces' });
-  if (email && !isValidEmail(email)) return res.status(400).json({ detail: 'Please enter a valid email address' });
-  if (phoneDigits && !/^\d{10}$/.test(phoneDigits)) {
-    return res.status(400).json({ detail: 'Phone must be 10 digits (India only)' });
-  }
-  if (password && !isValidPassword(password)) {
-    return res.status(400).json({ detail: `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
-  }
-
-  await dbRun(
-    'UPDATE users SET name = ?, email = ?, phone = ?, designation = ? WHERE user_id = ?',
-    [name, email, phoneDigits, designation, target.user_id]
-  );
-  if (password) {
-    await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
-      await sec.hashPassword(password),
-      target.user_id,
-    ]);
-    await revokeSessions(target.user_id);
-  }
-  await logActivity({
-    event_type: 'user_profile_updated',
-    actor_id: req.user.user_id,
-    actor_name: req.user.name,
-    customer_name: target.user_id,
-  });
-  res.json({ user_id: target.user_id, name, email, phone: phoneDigits, designation });
-}));
-
 app.put('/api/users/:id', authRequired, adminOnly, ah(async (req, res) => {
   const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
-  if (target.user_id === 'samaresh') return res.status(403).json({ detail: 'The owner account cannot be changed.' });
   if (target.user_id === req.user.user_id) {
     return res.status(400).json({ detail: "You can't change your own role" });
-  }
-  if (!sec.isOwnerRole(req.user.role) && (target.role === 'admin' || req.body.role === 'admin')) {
-    return res.status(403).json({ detail: 'Only the owner can manage admin roles.' });
   }
   const role = req.body.role === 'admin' ? 'admin' : 'employee';
   await dbRun('UPDATE users SET role = ? WHERE user_id = ?', [role, target.user_id]);
@@ -931,14 +886,8 @@ app.put('/api/users/:id/password', authRequired, adminOnly, ah(async (req, res) 
   if (!isValidPassword(password)) {
     return res.status(400).json({ detail: `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
   }
-  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [req.params.id]);
+  const target = await dbGet('SELECT user_id FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
-  if (target.user_id === 'samaresh' && !sec.isOwnerRole(req.user.role)) {
-    return res.status(403).json({ detail: 'Only the owner can reset the owner password.' });
-  }
-  if (!sec.isOwnerRole(req.user.role) && target.role === 'admin') {
-    return res.status(403).json({ detail: 'Only the owner can reset an admin password.' });
-  }
   await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [await sec.hashPassword(password), target.user_id]);
   await revokeSessions(target.user_id);
   await logActivity({
@@ -952,7 +901,7 @@ app.put('/api/users/:id/password', authRequired, adminOnly, ah(async (req, res) 
 
 app.put('/api/users/:id/email', authRequired, ah(async (req, res) => {
   const isSelf = req.user.user_id === req.params.id;
-  if (!sec.isAdminOrOwner(req.user.role) && !isSelf) return res.status(403).json({ detail: 'Not allowed' });
+  if (req.user.role !== 'admin' && !isSelf) return res.status(403).json({ detail: 'Not allowed' });
 
   const email = String(req.body.email ?? '').trim().toLowerCase();
   if (!isValidEmail(email)) return res.status(400).json({ detail: 'Invalid email address' });
@@ -960,6 +909,8 @@ app.put('/api/users/:id/email', authRequired, ah(async (req, res) => {
   const target = await dbGet('SELECT user_id, password FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
 
+  // Changing your own email needs your current password. Otherwise a hijacked session could
+  // point the account at an attacker's inbox and then reset the password.
   if (isSelf) {
     const ok = await sec.verifyPassword(String(req.body.currentPassword ?? ''), target.password);
     if (!ok) return res.status(403).json({ detail: 'Current password is incorrect' });
@@ -977,15 +928,11 @@ app.put('/api/users/:id/email', authRequired, ah(async (req, res) => {
 }));
 
 app.delete('/api/users/:id', authRequired, adminOnly, ah(async (req, res) => {
-  if (req.params.id === 'samaresh') return res.status(403).json({ detail: 'The owner account cannot be deleted.' });
   if (req.params.id === req.user.user_id) {
     return res.status(400).json({ detail: "You can't delete yourself" });
   }
-  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [req.params.id]);
+  const target = await dbGet('SELECT user_id FROM users WHERE user_id = ?', [req.params.id]);
   if (!target) return res.status(404).json({ detail: 'User not found' });
-  if (!sec.isOwnerRole(req.user.role) && target.role === 'admin') {
-    return res.status(403).json({ detail: 'Only the owner can delete an admin account.' });
-  }
   await dbRun('DELETE FROM sessions WHERE user_id = ?', [target.user_id]);
   await dbRun('DELETE FROM otp_codes WHERE user_id = ?', [target.user_id]);
   await dbRun('DELETE FROM users WHERE user_id = ?', [target.user_id]);
@@ -1093,7 +1040,7 @@ app.put('/api/bills/:id', authRequired, ah(async (req, res) => {
   res.json(parseBillRow(updated));
 }));
 
-app.delete('/api/bills/:id', authRequired, ownerOnly, ah(async (req, res) => {
+app.delete('/api/bills/:id', authRequired, adminOnly, ah(async (req, res) => {
   const existing = await dbGet('SELECT * FROM bills WHERE id = ?', [req.params.id]);
   if (!existing) return res.status(404).json({ detail: 'Bill not found' });
   await dbRun('DELETE FROM bills WHERE id = ?', [existing.id]);
@@ -1150,7 +1097,7 @@ app.post('/api/bills/:id/work-complete', authRequired, ah(async (req, res) => {
     return res.status(409).json({ detail: 'This job is already marked as completed.' });
   }
 
-  const requestedId = sec.isAdminOrOwner(req.user.role) && req.body.workerId ? String(req.body.workerId) : req.user.user_id;
+  const requestedId = req.user.role === 'admin' && req.body.workerId ? String(req.body.workerId) : req.user.user_id;
   const worker = await dbGet('SELECT user_id, name FROM users WHERE user_id = ?', [requestedId]);
   if (!worker) return res.status(404).json({ detail: 'Employee not found' });
 
@@ -1201,7 +1148,7 @@ app.put('/api/bills/:id/work-status', authRequired, ah(async (req, res) => {
     if (!worker) return res.status(404).json({ detail: 'Employee not found' });
     assignedId = worker.user_id;
     assignedName = worker.name;
-  } else if (nextStatus === 'in_progress' && !sec.isAdminOrOwner(req.user.role)) {
+  } else if (nextStatus === 'in_progress' && req.user.role !== 'admin') {
     assignedId = req.user.user_id;
     assignedName = req.user.name;
   }
@@ -1240,6 +1187,54 @@ app.post('/api/bills/:id/ready-whatsapp-sent', authRequired, ah(async (req, res)
     target_worker_name: `Bill #${bill.billNo}`,
   });
   res.json({ ok: true, ready_whatsapp_sent: 1 });
+}));
+
+// Record advance/due payment (UPI QR / Cash) and recalculate down & pending safely
+app.post('/api/bills/:id/record-payment', authRequired, ah(async (req, res) => {
+  const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [req.params.id]);
+  if (!bill) return res.status(404).json({ detail: 'Bill not found' });
+
+  const currentPending = Math.max(0, Number(bill.pending) || 0);
+  if (currentPending <= 0) {
+    return res.status(400).json({ detail: 'No pending due amount left on this bill.' });
+  }
+
+  const rawPay = Number(req.body?.payAmount);
+  if (!Number.isFinite(rawPay) || rawPay <= 0) {
+    return res.status(400).json({ detail: 'Enter a valid payment amount greater than 0.' });
+  }
+  if (rawPay > currentPending + 0.001) {
+    return res.status(400).json({ detail: `Payment cannot exceed remaining due (₹${currentPending}).` });
+  }
+
+  const applied = Number(Math.min(rawPay, currentPending).toFixed(2));
+  const currentDown = Number(bill.down) || 0;
+  const totalAmount = Number(bill.amount) || 0;
+  const nextDown = Number((currentDown + applied).toFixed(2));
+  const nextPending = Math.max(0, Number((totalAmount - nextDown).toFixed(2)));
+  const method = String(req.body?.method || 'UPI').trim().slice(0, 30) || 'UPI';
+  const paymentRef = String(req.body?.paymentRef || '').trim().slice(0, 80);
+  const nowIso = new Date().toISOString();
+
+  await dbRun(
+    `UPDATE bills
+        SET down = ?, pending = ?, last_payment_ref = ?, last_payment_method = ?, last_payment_at = ?
+      WHERE id = ?`,
+    [nextDown, nextPending, paymentRef, method, nowIso, bill.id]
+  );
+
+  await logActivity({
+    event_type: 'payment_recorded',
+    actor_id: req.user.user_id,
+    actor_name: req.user.name,
+    bill_id: bill.id,
+    bill_no: bill.billNo,
+    customer_name: bill.name,
+    target_worker_name: `₹${applied} (${method})`,
+  });
+
+  const updated = await dbGet('SELECT * FROM bills WHERE id = ?', [bill.id]);
+  res.json(updated);
 }));
 
 app.put('/api/bills/:id/work-complete', authRequired, adminOnly, ah(async (req, res) => {
@@ -1328,7 +1323,7 @@ app.get('/api/work-change-requests', authRequired, ah(async (req, res) => {
   const visible = rows.filter(
     (r) =>
       r.work_change_requested_by !== req.user.user_id &&
-      (sec.isAdminOrOwner(req.user.role) || r.work_completed_by === req.user.user_id)
+      (req.user.role === 'admin' || r.work_completed_by === req.user.user_id)
   );
   res.json(visible);
 }));
@@ -1339,7 +1334,8 @@ app.post('/api/bills/:id/work-change-response', authRequired, ah(async (req, res
     return res.status(404).json({ detail: 'No pending change request' });
   }
 
-  const isAdmin = sec.isAdminOrOwner(req.user.role);
+  const isAdmin = req.user.role === 'admin';
+  // Only the current employee or an admin may answer. The requester may not approve their own request.
   if (!isAdmin && bill.work_completed_by !== req.user.user_id) {
     return res.status(403).json({ detail: 'Only the current employee or an admin can respond to this request' });
   }
@@ -1402,6 +1398,338 @@ app.get('/api/work-stats', authRequired, adminOnly, ah(async (req, res) => {
   res.json(rows);
 }));
 
+
+function crc32Table() {
+  const tbl = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+    tbl[n] = c >>> 0;
+  }
+  return tbl;
+}
+const CRC_TABLE = crc32Table();
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function adler32(buf) {
+  let a = 1, b = 0;
+  for (let i = 0; i < buf.length; i++) {
+    a = (a + buf[i]) % 65521;
+    b = (b + a) % 65521;
+  }
+  return ((b << 16) | a) >>> 0;
+}
+function makePngChunk(typeStr, dataBuf) {
+  const typeBuf = Buffer.from(typeStr, 'ascii');
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(dataBuf.length, 0);
+  const crcInput = Buffer.concat([typeBuf, dataBuf]);
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(crcInput), 0);
+  return Buffer.concat([lenBuf, typeBuf, dataBuf, crcBuf]);
+}
+function buildServerQrMatrix(text) {
+  const utf8 = Array.from(Buffer.from(String(text || ''), 'utf8'));
+  if (!utf8.length) return null;
+  const capacities = [0, 19, 34, 55, 80, 108, 136, 156, 194, 232, 274];
+  const sizes = [0, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57];
+  const rsTable = [
+    null,
+    [1, 1, 19, 0, 0, 7],
+    [1, 1, 34, 0, 0, 10],
+    [1, 1, 55, 0, 0, 15],
+    [1, 1, 80, 0, 0, 20],
+    [1, 1, 108, 0, 0, 26],
+    [2, 2, 68, 0, 0, 18],
+    [2, 2, 78, 0, 0, 20],
+    [2, 2, 97, 0, 0, 24],
+    [2, 2, 116, 0, 0, 30],
+    [4, 2, 68, 2, 69, 18],
+  ];
+  let ver = 0;
+  for (let v = 1; v <= 10; v++) {
+    const ccBits = v < 10 ? 8 : 16;
+    if (4 + ccBits + utf8.length * 8 <= capacities[v] * 8) { ver = v; break; }
+  }
+  if (!ver) return null;
+
+  const bits = [];
+  const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  pushBits(0b0100, 4);
+  pushBits(utf8.length, ver < 10 ? 8 : 16);
+  for (const b of utf8) pushBits(b, 8);
+
+  const totalDataBits = capacities[ver] * 8;
+  const termLen = Math.min(4, totalDataBits - bits.length);
+  if (termLen > 0) pushBits(0, termLen);
+  while (bits.length % 8 !== 0) bits.push(0);
+  const padBytes = [0xec, 0x11];
+  let pIdx = 0;
+  while (bits.length < totalDataBits) { pushBits(padBytes[pIdx % 2], 8); pIdx++; }
+
+  const dataCW = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let byte = 0;
+    for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+    dataCW.push(byte);
+  }
+
+  const exp = new Array(512), log = new Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+  for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : exp[(log[a] + log[b]) % 255]);
+  const rsGenPoly = (ecLen) => {
+    let poly = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(poly.length + 1).fill(0);
+      for (let j = 0; j < poly.length; j++) { next[j] ^= poly[j]; next[j + 1] ^= gfMul(poly[j], exp[i]); }
+      poly = next;
+    }
+    return poly;
+  };
+  const rsEncode = (msg, ecLen) => {
+    const gen = rsGenPoly(ecLen);
+    const ecc = new Array(ecLen).fill(0);
+    for (let i = 0; i < msg.length; i++) {
+      const factor = msg[i] ^ ecc[0];
+      ecc.shift(); ecc.push(0);
+      for (let j = 0; j < ecLen; j++) ecc[j] ^= gfMul(gen[j + 1], factor);
+    }
+    return ecc;
+  };
+
+  const [, g1Count, g1Len, g2Count, g2Len, ecPerBlock] = rsTable[ver];
+  const blocksData = [], blocksEcc = [];
+  let offset = 0;
+  for (let g = 0; g < 2; g++) {
+    const cnt = g === 0 ? g1Count : g2Count;
+    const len = g === 0 ? g1Len : g2Len;
+    for (let b = 0; b < cnt; b++) {
+      const slice = dataCW.slice(offset, offset + len);
+      offset += len;
+      blocksData.push(slice);
+      blocksEcc.push(rsEncode(slice, ecPerBlock));
+    }
+  }
+
+  const interleaved = [];
+  const maxDataLen = Math.max(g1Len, g2Len || 0);
+  for (let i = 0; i < maxDataLen; i++) for (const blk of blocksData) if (i < blk.length) interleaved.push(blk[i]);
+  for (let i = 0; i < ecPerBlock; i++) for (const ecc of blocksEcc) if (i < ecc.length) interleaved.push(ecc[i]);
+
+  const finalBits = [];
+  for (const cw of interleaved) for (let i = 7; i >= 0; i--) finalBits.push((cw >>> i) & 1);
+  const remBits = [0, 0, 7, 7, 7, 7, 7, 0, 0, 0, 0][ver] || 0;
+  for (let i = 0; i < remBits; i++) finalBits.push(0);
+
+  const n = sizes[ver];
+  const grid = Array.from({ length: n }, () => new Array(n).fill(null));
+  const reserved = Array.from({ length: n }, () => new Array(n).fill(false));
+
+  const placeFinder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) for (let c = -1; c <= 7; c++) {
+      const rr = r0 + r, cc = c0 + c;
+      if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+      const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+      const border = r === 0 || r === 6 || c === 0 || c === 6;
+      const center = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+      grid[rr][cc] = inBox && (border || center) ? 1 : 0;
+      reserved[rr][cc] = true;
+    }
+  };
+  placeFinder(0, 0); placeFinder(0, n - 7); placeFinder(n - 7, 0);
+  for (let i = 8; i < n - 8; i++) {
+    const val = i % 2 === 0 ? 1 : 0;
+    grid[6][i] = val; reserved[6][i] = true;
+    grid[i][6] = val; reserved[i][6] = true;
+  }
+  grid[n - 8][8] = 1; reserved[n - 8][8] = true;
+
+  const alignCenters = { 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50] };
+  if (ver >= 2) {
+    for (const r of alignCenters[ver]) for (const c of alignCenters[ver]) {
+      if (reserved[r][c]) continue;
+      for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+        const mDr = Math.abs(dr), mDc = Math.abs(dc);
+        grid[r + dr][c + dc] = (mDr === 2 || mDc === 2 || (dr === 0 && dc === 0)) ? 1 : 0;
+        reserved[r + dr][c + dc] = true;
+      }
+    }
+  }
+  for (let i = 0; i < 9; i++) { if (i < n) { reserved[8][i] = true; reserved[i][8] = true; } }
+  for (let i = 0; i < 8; i++) { reserved[8][n - 1 - i] = true; reserved[n - 1 - i][8] = true; }
+  if (ver >= 7) {
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 3; j++) { reserved[n - 11 + j][i] = true; reserved[i][n - 11 + j] = true; }
+  }
+
+  let bitIdx = 0, upward = true;
+  for (let col = n - 1; col >= 1; col -= 2) {
+    if (col === 6) col = 5;
+    for (let count = 0; count < n; count++) {
+      const row = upward ? (n - 1 - count) : count;
+      for (const c of [col, col - 1]) {
+        if (!reserved[row][c]) grid[row][c] = bitIdx < finalBits.length ? finalBits[bitIdx++] : 0;
+      }
+    }
+    upward = !upward;
+  }
+
+  const maskFns = [
+    (r, c) => (r + c) % 2 === 0,
+    (r) => r % 2 === 0,
+    (_, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+    (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+  ];
+  const writeFormat = (g, maskId) => {
+    const d = (0b01 << 3) | maskId;
+    let rem = d << 10;
+    const poly = 0x537;
+    for (let i = 14; i >= 10; i--) if ((rem >>> i) & 1) rem ^= poly << (i - 10);
+    const fmt = ((d << 10) | rem) ^ 0x5412;
+    const fmtBit = (idx) => (fmt >>> (14 - idx)) & 1;
+    const tlCoords = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    for (let i = 0; i < 15; i++) { const [r, c] = tlCoords[i]; g[r][c] = fmtBit(i); }
+    for (let i = 0; i < 7; i++) g[n - 1 - i][8] = fmtBit(i);
+    for (let i = 7; i < 15; i++) g[8][n - 15 + i] = fmtBit(i);
+  };
+  if (ver >= 7) {
+    let rem = ver << 12;
+    const vPoly = 0x1f25;
+    for (let i = 17; i >= 12; i--) if ((rem >>> i) & 1) rem ^= vPoly << (i - 12);
+    const vInfo = (ver << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const bit = (vInfo >>> i) & 1;
+      const r = Math.floor(i / 3), c = n - 11 + (i % 3);
+      grid[r][c] = bit; grid[c][r] = bit;
+    }
+  }
+
+  let bestGrid = null, bestScore = Infinity;
+  for (let m = 0; m < 8; m++) {
+    const candidate = grid.map((row, r) => row.map((cell, c) => (reserved[r][c] ? cell : (cell ^ (maskFns[m](r, c) ? 1 : 0)))));
+    writeFormat(candidate, m);
+    let penalty = 0;
+    for (let r = 0; r < n; r++) {
+      let run = 1;
+      for (let c = 1; c < n; c++) { if (candidate[r][c] === candidate[r][c - 1]) run++; else { if (run >= 5) penalty += 3 + (run - 5); run = 1; } }
+      if (run >= 5) penalty += 3 + (run - 5);
+    }
+    for (let c = 0; c < n; c++) {
+      let run = 1;
+      for (let r = 1; r < n; r++) { if (candidate[r][c] === candidate[r - 1][c]) run++; else { if (run >= 5) penalty += 3 + (run - 5); run = 1; } }
+      if (run >= 5) penalty += 3 + (run - 5);
+    }
+    for (let r = 0; r < n - 1; r++) for (let c = 0; c < n - 1; c++) {
+      const v = candidate[r][c];
+      if (v === candidate[r][c + 1] && v === candidate[r + 1][c] && v === candidate[r + 1][c + 1]) penalty += 3;
+    }
+    let darkCount = 0;
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (candidate[r][c]) darkCount++;
+    penalty += Math.floor(Math.abs((darkCount * 100) / (n * n) - 50) / 5) * 10;
+    if (penalty < bestScore) { bestScore = penalty; bestGrid = candidate; }
+  }
+  return bestGrid;
+}
+
+function renderQrPngBuffer(text, scale = 8) {
+  const mat = buildServerQrMatrix(text);
+  const n = mat.length;
+  const quiet = 2;
+  const totalMod = n + quiet * 2;
+  const width = totalMod * scale;
+  const height = totalMod * scale;
+
+  // Uncompressed DEFLATE blocks (BTYPE=00) so zero extra libraries are needed
+  const rawScanlines = [];
+  for (let y = 0; y < height; y++) {
+    const modR = Math.floor(y / scale) - quiet;
+    const row = Buffer.alloc(1 + width * 4);
+    row[0] = 0; // filter type 0
+    for (let x = 0; x < width; x++) {
+      const modC = Math.floor(x / scale) - quiet;
+      const isDark = modR >= 0 && modR < n && modC >= 0 && modC < n && mat[modR][modC] === 1;
+      const px = isDark ? 17 : 255;
+      const idx = 1 + x * 4;
+      row[idx] = px; row[idx + 1] = px; row[idx + 2] = px; row[idx + 3] = 255;
+    }
+    rawScanlines.push(row);
+  }
+  const raw = Buffer.concat(rawScanlines);
+  const maxBlock = 65535;
+  const deflateParts = [];
+  for (let i = 0; i < raw.length; i += maxBlock) {
+    const chunk = raw.subarray(i, i + maxBlock);
+    const isLast = i + maxBlock >= raw.length ? 1 : 0;
+    const hdr = Buffer.alloc(5);
+    hdr[0] = isLast;
+    hdr.writeUInt16LE(chunk.length, 1);
+    hdr.writeUInt16LE((~chunk.length) & 0xffff, 3);
+    deflateParts.push(hdr, chunk);
+  }
+  const adlerBuf = Buffer.alloc(4);
+  adlerBuf.writeUInt32BE(adler32(raw), 0);
+  const zlibStream = Buffer.concat([Buffer.from([0x78, 0x01]), ...deflateParts, adlerBuf]);
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', zlibStream),
+    makePngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+
+// Public PNG QR endpoint for a verified bill's pending amount (no secrets exposed)
+app.get('/api/public/qr', ah(async (req, res) => {
+  const billNo = String(req.query.billNo ?? '').trim();
+  const code = String(req.query.code ?? '').trim().toUpperCase().replace(/\s+/g, '');
+  const upiId = String(process.env.UPI_ID || req.query.upi || '').trim();
+  const merchantName = String(process.env.UPI_MERCHANT_NAME || 'Kalyani Embroidery').trim() || 'Kalyani Embroidery';
+
+  if (!billNo || billNo.length > 50 || !code || code.length > 20 || !upiId) {
+    return res.status(400).json({ detail: 'Missing billNo, code, or UPI_ID.' });
+  }
+
+  const bill = await dbGet(
+    `SELECT billNo, name, pending
+       FROM bills
+      WHERE LOWER(TRIM(billNo)) = LOWER(?)
+        AND UPPER(TRIM(tracking_code)) = UPPER(?)`,
+    [billNo, code]
+  );
+  if (!bill) {
+    return res.status(404).json({ detail: 'Bill not found.' });
+  }
+
+  const pendingAmt = Math.max(0, Number(bill.pending) || 0);
+  if (pendingAmt <= 0) {
+    return res.status(400).json({ detail: 'No pending amount on this bill.' });
+  }
+
+  const upiUri = `upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent(merchantName)}&am=${encodeURIComponent(pendingAmt.toFixed(2))}&tn=${encodeURIComponent(`Bill #${bill.billNo}`)}&cu=INR`;
+  // Build clean QR matrix & render a crisp PNG without external network dependencies
+  const pngBuf = renderQrPngBuffer(upiUri, 8);
+  res.setHeader('Content-Type', 'image/png');
+  res.setHeader('Cache-Control', 'no-store');
+  return res.send(pngBuf);
+}));
+
+// Public customer tracking endpoint (no login required, exact Bill No + Unique Code match, rate-limited).
 app.post('/api/public/track', ah(async (req, res) => {
   const ip = clientIp(req);
   const ipKey = `track-ip:${ip}`;
@@ -1452,9 +1780,12 @@ app.post('/api/public/track', ah(async (req, res) => {
     is_completed: isCompleted,
     work_completed_by_name: bill.work_completed_by_name || '',
     work_completed_at: bill.work_completed_at || '',
+    upi_id: String(process.env.UPI_ID || '').trim(),
+    merchant_name: String(process.env.UPI_MERCHANT_NAME || 'Kalyani Embroidery').trim() || 'Kalyani Embroidery',
   });
 }));
 
+// Unknown API paths get JSON 404 instead of the HTML page.
 app.use('/api', (req, res) => res.status(404).json({ detail: 'Not found' }));
 
 app.get(/.*/, (req, res) => {

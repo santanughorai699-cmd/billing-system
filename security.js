@@ -84,8 +84,12 @@ async function verifyPassword(password, stored) {
     if (parts.length !== 3) return false;
     salt = parts[1];
     expectedHex = parts[2];
+    // Validate salt and hash are valid hex strings
+    if (!/^[0-9a-f]{32}$/i.test(salt) || !/^[0-9a-f]{128}$/i.test(expectedHex)) return false;
   } else if (LEGACY_HASH_RE.test(stored)) {
     [salt, expectedHex] = stored.split(':');
+    // Validate legacy salt and hash are valid hex strings
+    if (!/^[0-9a-f]{32}$/i.test(salt) || !/^[0-9a-f]{128}$/i.test(expectedHex)) return false;
   } else {
     return false;
   }
@@ -99,8 +103,8 @@ async function verifyPassword(password, stored) {
 function nextFailureState(state, now, { max, windowMs, blockMs }) {
   if (state && state.lockedUntil > now) {
     return {
-      failCount: state.failCount,
-      windowStart: state.windowStart,
+      failCount: state.failCount || 0,
+      windowStart: state.windowStart || now,
       lockedUntil: state.lockedUntil,
       retryMs: state.lockedUntil - now,
     };
@@ -108,7 +112,7 @@ function nextFailureState(state, now, { max, windowMs, blockMs }) {
 
   let failCount = 1;
   let windowStart = now;
-  if (state && now - state.windowStart < windowMs) {
+  if (state && state.failCount && now - (state.windowStart || now) < windowMs) {
     failCount = state.failCount + 1;
     windowStart = state.windowStart;
   }

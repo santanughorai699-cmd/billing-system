@@ -190,20 +190,6 @@ const formatDateDDMMYY = (value) => {
   }).format(date).replace(/\//g, '-');
 };
 
-const formatDateTime = (value) => {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-  }).format(date).replace(',', ' ·');
-};
-
 const parseDeliveryDateInput = (value) => {
   const match = /^(\d{2})-(\d{2})-(\d{2})$/.exec(value);
   if (!match) return null;
@@ -223,12 +209,255 @@ const getLocalDateKey = (d = new Date()) => [
   String(d.getDate()).padStart(2, '0'),
 ].join('-');
 
+function buildQrMatrix(text) {
+  const utf8 = Array.from(new TextEncoder().encode(String(text || '')));
+  if (utf8.length === 0) return null;
+  const capacities = [0, 19, 34, 55, 80, 108, 136, 156, 194, 232, 274];
+  const sizes = [0, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57];
+  const rsTable = [
+    null,
+    [1, 1, 19, 0, 0, 7],
+    [1, 1, 34, 0, 0, 10],
+    [1, 1, 55, 0, 0, 15],
+    [1, 1, 80, 0, 0, 20],
+    [1, 1, 108, 0, 0, 26],
+    [2, 2, 68, 0, 0, 18],
+    [2, 2, 78, 0, 0, 20],
+    [2, 2, 97, 0, 0, 24],
+    [2, 2, 116, 0, 0, 30],
+    [4, 2, 68, 2, 69, 18],
+  ];
+  let ver = 0;
+  for (let v = 1; v <= 10; v++) {
+    const ccBits = v < 10 ? 8 : 16;
+    if (4 + ccBits + utf8.length * 8 <= capacities[v] * 8) { ver = v; break; }
+  }
+  if (!ver) return null;
+
+  const bits = [];
+  const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
+  pushBits(0b0100, 4);
+  pushBits(utf8.length, ver < 10 ? 8 : 16);
+  for (const b of utf8) pushBits(b, 8);
+
+  const totalDataBits = capacities[ver] * 8;
+  const termLen = Math.min(4, totalDataBits - bits.length);
+  if (termLen > 0) pushBits(0, termLen);
+  while (bits.length % 8 !== 0) bits.push(0);
+
+  const padBytes = [0xec, 0x11];
+  let pIdx = 0;
+  while (bits.length < totalDataBits) { pushBits(padBytes[pIdx % 2], 8); pIdx++; }
+
+  const dataCW = [];
+  for (let i = 0; i < bits.length; i += 8) {
+    let byte = 0;
+    for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
+    dataCW.push(byte);
+  }
+
+  const exp = new Array(512);
+  const log = new Array(256);
+  let x = 1;
+  for (let i = 0; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
+  for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
+  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : exp[(log[a] + log[b]) % 255]);
+  const rsGenPoly = (ecLen) => {
+    let poly = [1];
+    for (let i = 0; i < ecLen; i++) {
+      const next = new Array(poly.length + 1).fill(0);
+      for (let j = 0; j < poly.length; j++) {
+        next[j] ^= poly[j];
+        next[j + 1] ^= gfMul(poly[j], exp[i]);
+      }
+      poly = next;
+    }
+    return poly;
+  };
+  const rsEncode = (msg, ecLen) => {
+    const gen = rsGenPoly(ecLen);
+    const ecc = new Array(ecLen).fill(0);
+    for (let i = 0; i < msg.length; i++) {
+      const factor = msg[i] ^ ecc[0];
+      ecc.shift();
+      ecc.push(0);
+      for (let j = 0; j < ecLen; j++) ecc[j] ^= gfMul(gen[j + 1], factor);
+    }
+    return ecc;
+  };
+
+  const [, g1Count, g1Len, g2Count, g2Len, ecPerBlock] = rsTable[ver];
+  const blocksData = [], blocksEcc = [];
+  let offset = 0;
+  for (let g = 0; g < 2; g++) {
+    const cnt = g === 0 ? g1Count : g2Count;
+    const len = g === 0 ? g1Len : g2Len;
+    for (let b = 0; b < cnt; b++) {
+      const slice = dataCW.slice(offset, offset + len);
+      offset += len;
+      blocksData.push(slice);
+      blocksEcc.push(rsEncode(slice, ecPerBlock));
+    }
+  }
+
+  const interleaved = [];
+  const maxDataLen = Math.max(g1Len, g2Len || 0);
+  for (let i = 0; i < maxDataLen; i++) for (const blk of blocksData) if (i < blk.length) interleaved.push(blk[i]);
+  for (let i = 0; i < ecPerBlock; i++) for (const ecc of blocksEcc) if (i < ecc.length) interleaved.push(ecc[i]);
+
+  const finalBits = [];
+  for (const cw of interleaved) for (let i = 7; i >= 0; i--) finalBits.push((cw >>> i) & 1);
+  const remBits = [0, 0, 7, 7, 7, 7, 7, 0, 0, 0, 0][ver] || 0;
+  for (let i = 0; i < remBits; i++) finalBits.push(0);
+
+  const n = sizes[ver];
+  const grid = Array.from({ length: n }, () => new Array(n).fill(null));
+  const reserved = Array.from({ length: n }, () => new Array(n).fill(false));
+
+  const placeFinder = (r0, c0) => {
+    for (let r = -1; r <= 7; r++) {
+      for (let c = -1; c <= 7; c++) {
+        const rr = r0 + r, cc = c0 + c;
+        if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
+        const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
+        const border = r === 0 || r === 6 || c === 0 || c === 6;
+        const center = r >= 2 && r <= 4 && c >= 2 && c <= 4;
+        grid[rr][cc] = inBox && (border || center) ? 1 : 0;
+        reserved[rr][cc] = true;
+      }
+    }
+  };
+  placeFinder(0, 0); placeFinder(0, n - 7); placeFinder(n - 7, 0);
+
+  for (let i = 8; i < n - 8; i++) {
+    const val = i % 2 === 0 ? 1 : 0;
+    grid[6][i] = val; reserved[6][i] = true;
+    grid[i][6] = val; reserved[i][6] = true;
+  }
+  grid[n - 8][8] = 1; reserved[n - 8][8] = true;
+
+  const alignCenters = { 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50] };
+  if (ver >= 2) {
+    for (const r of alignCenters[ver]) {
+      for (const c of alignCenters[ver]) {
+        if (reserved[r][c]) continue;
+        for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
+          const mDr = Math.abs(dr), mDc = Math.abs(dc);
+          grid[r + dr][c + dc] = (mDr === 2 || mDc === 2 || (dr === 0 && dc === 0)) ? 1 : 0;
+          reserved[r + dr][c + dc] = true;
+        }
+      }
+    }
+  }
+  for (let i = 0; i < 9; i++) { if (i < n) { reserved[8][i] = true; reserved[i][8] = true; } }
+  for (let i = 0; i < 8; i++) { reserved[8][n - 1 - i] = true; reserved[n - 1 - i][8] = true; }
+  if (ver >= 7) {
+    for (let i = 0; i < 6; i++) for (let j = 0; j < 3; j++) { reserved[n - 11 + j][i] = true; reserved[i][n - 11 + j] = true; }
+  }
+
+  let bitIdx = 0, upward = true;
+  for (let col = n - 1; col >= 1; col -= 2) {
+    if (col === 6) col = 5;
+    for (let count = 0; count < n; count++) {
+      const row = upward ? (n - 1 - count) : count;
+      for (const c of [col, col - 1]) {
+        if (!reserved[row][c]) grid[row][c] = bitIdx < finalBits.length ? finalBits[bitIdx++] : 0;
+      }
+    }
+    upward = !upward;
+  }
+
+  const maskFns = [
+    (r, c) => (r + c) % 2 === 0,
+    (r) => r % 2 === 0,
+    (_, c) => c % 3 === 0,
+    (r, c) => (r + c) % 3 === 0,
+    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
+    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
+    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
+    (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
+  ];
+  const writeFormat = (g, maskId) => {
+    const d = (0b01 << 3) | maskId;
+    let rem = d << 10;
+    const poly = 0x537;
+    for (let i = 14; i >= 10; i--) if ((rem >>> i) & 1) rem ^= poly << (i - 10);
+    const fmt = ((d << 10) | rem) ^ 0x5412;
+    const fmtBit = (idx) => (fmt >>> (14 - idx)) & 1;
+    const tlCoords = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
+    for (let i = 0; i < 15; i++) { const [r, c] = tlCoords[i]; g[r][c] = fmtBit(i); }
+    for (let i = 0; i < 7; i++) g[n - 1 - i][8] = fmtBit(i);
+    for (let i = 7; i < 15; i++) g[8][n - 15 + i] = fmtBit(i);
+  };
+  if (ver >= 7) {
+    let rem = ver << 12;
+    const vPoly = 0x1f25;
+    for (let i = 17; i >= 12; i--) if ((rem >>> i) & 1) rem ^= vPoly << (i - 12);
+    const vInfo = (ver << 12) | rem;
+    for (let i = 0; i < 18; i++) {
+      const bit = (vInfo >>> i) & 1;
+      const r = Math.floor(i / 3), c = n - 11 + (i % 3);
+      grid[r][c] = bit; grid[c][r] = bit;
+    }
+  }
+
+  let bestGrid = null, bestScore = Infinity;
+  for (let m = 0; m < 8; m++) {
+    const candidate = grid.map((row, r) => row.map((cell, c) => (reserved[r][c] ? cell : (cell ^ (maskFns[m](r, c) ? 1 : 0)))));
+    writeFormat(candidate, m);
+    let penalty = 0;
+    for (let r = 0; r < n; r++) {
+      let run = 1;
+      for (let c = 1; c < n; c++) { if (candidate[r][c] === candidate[r][c - 1]) run++; else { if (run >= 5) penalty += 3 + (run - 5); run = 1; } }
+      if (run >= 5) penalty += 3 + (run - 5);
+    }
+    for (let c = 0; c < n; c++) {
+      let run = 1;
+      for (let r = 1; r < n; r++) { if (candidate[r][c] === candidate[r - 1][c]) run++; else { if (run >= 5) penalty += 3 + (run - 5); run = 1; } }
+      if (run >= 5) penalty += 3 + (run - 5);
+    }
+    for (let r = 0; r < n - 1; r++) for (let c = 0; c < n - 1; c++) {
+      const v = candidate[r][c];
+      if (v === candidate[r][c + 1] && v === candidate[r + 1][c] && v === candidate[r + 1][c + 1]) penalty += 3;
+    }
+    let darkCount = 0;
+    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (candidate[r][c]) darkCount++;
+    penalty += Math.floor(Math.abs((darkCount * 100) / (n * n) - 50) / 5) * 10;
+    if (penalty < bestScore) { bestScore = penalty; bestGrid = candidate; }
+  }
+  return bestGrid;
+}
+
+function UpiQrBox({ upiId, merchantName = 'Kalyani Embroidery', amount, note = '' }) {
+  const cleanUpi = String(upiId || '').trim();
+  const numAmt = Number(amount) || 0;
+  if (!cleanUpi || numAmt <= 0) return null;
+  const uri = `upi://pay?pa=${encodeURIComponent(cleanUpi)}&pn=${encodeURIComponent(merchantName)}&am=${encodeURIComponent(numAmt.toFixed(2))}&tn=${encodeURIComponent(note || 'Kalyani Embroidery Bill')}&cu=INR`;
+  const matrix = buildQrMatrix(uri);
+  if (!matrix) return null;
+  const n = matrix.length;
+  return (
+    <div className="flex flex-col items-center gap-2 rounded-xl border border-gray-200 bg-white p-3 text-gray-900">
+      <svg viewBox={`0 0 ${n + 4} ${n + 4}`} width="168" height="168" className="rounded-lg bg-white" role="img" aria-label="UPI Payment QR Code">
+        <rect x="0" y="0" width={n + 4} height={n + 4} fill="#ffffff" />
+        {matrix.map((row, r) =>
+          row.map((cell, c) =>
+            cell ? <rect key={`${r}-${c}`} x={c + 2} y={r + 2} width="1" height="1" fill="#111827" /> : null
+          )
+        )}
+      </svg>
+      <p className="font-mono text-[11px] font-semibold text-gray-700">{cleanUpi}</p>
+    </div>
+  );
+}
+
 const getBillWorkStage = (bill) => {
   if (bill.work_completed_by) return 'completed';
   if (bill.work_status === 'in_progress') return 'in_progress';
   return 'received';
 };
 
+/* ---------------- Icons ---------------- */
 const svgBase = {
   width: 18,
   height: 18,
@@ -337,30 +566,11 @@ function HeaderClock() {
     return () => clearInterval(t);
   }, []);
   return (
-    <span className="hidden whitespace-nowrap items-center gap-2 rounded-xl border border-white/10 bg-white/15 px-3 py-1.5 text-sm font-semibold text-white/95 shadow-sm md:inline-flex">
-      <span>{now.toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })}</span>
+    <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-white/95">
+      <span>{now.toLocaleDateString()}</span>
       <span className="opacity-50">•</span>
-      <span className="font-mono tabular-nums">{now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}</span>
+      <span className="font-mono">{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
     </span>
-  );
-}
-
-function MobileDateTime({ isDark }) {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const timer = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(timer);
-  }, []);
-
-  const style = isDark
-    ? 'border-gray-800 bg-[#151927] text-gray-300'
-    : 'border-gray-200 bg-white text-gray-600';
-
-  return (
-    <div className={`flex items-center justify-between gap-2 border-b px-3 py-1.5 text-[10px] font-medium md:hidden ${style}`}>
-      <span className="whitespace-nowrap">Date: {now.toLocaleDateString('en-GB', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })}</span>
-      <span className="whitespace-nowrap">Time: {now.toLocaleTimeString('en-GB', { timeZone: 'Asia/Kolkata', hour: '2-digit', minute: '2-digit' })}</span>
-    </div>
   );
 }
 
@@ -372,7 +582,7 @@ function DisclaimerFooter({ theme }) {
       <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
         <span><strong>© 2026 Kalyani Embroidery</strong></span>
         <span>|</span>
-        <span>Developed by <strong>Santanu Ghorai</strong> (<a href="mailto:stgpvtltd00@gmail.com" className="text-violet-600 hover:underline">stgpvtltd00@gmail.com</a>)</span>
+        <span>Developed by <strong>Santanu Ghorai</strong> (<a href="mailto:santanughorai699@gmail.com" className="text-violet-600 hover:underline">santanughorai699@gmail.com</a>)</span>
         <span>|</span>
         <button type="button" onClick={() => setOpen(!open)} className="text-violet-600 hover:underline">
           {open ? 'Hide Disclaimer' : 'Disclaimer'}
@@ -387,6 +597,7 @@ function DisclaimerFooter({ theme }) {
   );
 }
 
+/* ---------------- Customer Public Auto-Track Screen ---------------- */
 function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
   const initialParams = new URLSearchParams(window.location.search);
   const initialBillNo = (initialParams.get('billNo') || '').trim();
@@ -423,6 +634,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
     }
   }, []);
 
+  // Automatically look up if customer opened the WhatsApp auto-link (/track?billNo=...&code=...)
   useEffect(() => {
     if (!autoCheckedRef.current && initialBillNo && initialCode) {
       autoCheckedRef.current = true;
@@ -533,6 +745,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                 </span>
               </div>
 
+              {/* 3-Step Order Progress Bar */}
               <div className="my-4 grid grid-cols-3 gap-2 text-center text-[11px] font-semibold">
                 {[
                   { step: 1, label: 'Order Received' },
@@ -593,6 +806,40 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                   </p>
                 </div>
               </div>
+
+              {Number(result.pending) > 0 && (
+                <div className="mt-4 rounded-xl border border-violet-200 bg-white p-4 text-center">
+                  <p className="text-xs font-bold text-violet-800">💳 Pay Remaining Due via UPI (₹{result.pending})</p>
+                  <p className="mt-0.5 text-[11px] text-gray-500">
+                    Scan QR or tap below to open UPI app ({result.merchant_name || 'Kalyani Embroidery'}).
+                  </p>
+                  {result.upi_id ? (
+                    <>
+                      <div className="mt-3 flex justify-center">
+                        <UpiQrBox
+                          upiId={result.upi_id}
+                          merchantName={result.merchant_name || 'Kalyani Embroidery'}
+                          amount={result.pending}
+                          note={`Bill #${result.billNo} Due`}
+                        />
+                      </div>
+                      <a
+                        href={`upi://pay?pa=${encodeURIComponent(result.upi_id)}&pn=${encodeURIComponent(result.merchant_name || 'Kalyani Embroidery')}&am=${encodeURIComponent(Number(result.pending).toFixed(2))}&tn=${encodeURIComponent(`Bill #${result.billNo}`)}&cu=INR`}
+                        className="mt-3 inline-flex w-full items-center justify-center rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
+                      >
+                        📲 Pay ₹{result.pending} in UPI App
+                      </a>
+                    </>
+                  ) : (
+                    <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
+                      Shop UPI ID Render environment-e <strong>UPI_ID</strong> set korle ekhane QR &amp; direct UPI pay button chole asbe.
+                    </p>
+                  )}
+                  <p className="mt-2 text-[11px] text-gray-500">
+                    পেমেন্ট করার পর দোকান থেকে Advance/Due আপডেট হয়ে যাবে।
+                  </p>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -602,6 +849,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
   );
 }
 
+/* ---------------- Forgot Password Screen ---------------- */
 function ForgotPasswordScreen({ onBack }) {
   const [step, setStep] = useState('request');
   const [userId, setUserId] = useState('');
@@ -718,6 +966,7 @@ function ForgotPasswordScreen({ onBack }) {
   );
 }
 
+/* ---------------- Login Screen ---------------- */
 function LoginScreen({ onLogin, onOpenTrack }) {
   const [userId, setUserId] = useState('');
   const [password, setPassword] = useState('');
@@ -817,16 +1066,15 @@ function LoginScreen({ onLogin, onOpenTrack }) {
   );
 }
 
-function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, currentUserId, editingUser }) {
+/* ---------------- Refrens-style Add New User Modal ---------------- */
+function AddNewUserModal({ theme, onClose, onCreated, request }) {
   const isDark = theme === 'dark';
-  const isEditing = Boolean(editingUser);
-  const isSelfEditing = Boolean(editingUser && editingUser.user_id === currentUserId);
   const [form, setForm] = useState({
-    name: editingUser?.name || '',
-    email: editingUser?.email || '',
-    phone: editingUser?.phone || '',
-    designation: editingUser?.designation || '',
-    role: editingUser?.role === 'admin' && currentRole === 'owner' ? 'admin' : 'employee',
+    name: '',
+    email: '',
+    phone: '',
+    designation: '',
+    role: 'employee',
     password: '',
   });
   const [showPassword, setShowPassword] = useState(false);
@@ -837,23 +1085,15 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, curr
     e.preventDefault();
     setError('');
     if (!validateName(form.name)) return setError('Name must contain only letters and spaces');
-    if ((!isEditing || form.email) && !validateEmail(form.email)) return setError('Please enter a valid email address');
+    if (!validateEmail(form.email)) return setError('Please enter a valid email address');
     if (form.phone && !validatePhone(form.phone)) return setError('Phone must be 10 digits');
-    if (!isEditing && !form.role) return setError('Please select a Business Role');
-    if ((!isEditing || form.password) && form.password.length < MIN_PASSWORD_LENGTH) return setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+    if (!form.role) return setError('Please select a Business Role');
+    if (form.password.length < MIN_PASSWORD_LENGTH) return setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
 
     setBusy(true);
     try {
-      if (isEditing) {
-        await request(`/api/users/${editingUser.user_id}/profile`, {
-          method: 'PUT',
-          body: form,
-        });
-        onCreated({ ...editingUser, ...form });
-      } else {
-        const created = await request('/api/users', { method: 'POST', body: form });
-        onCreated(created);
-      }
+      const created = await request('/api/users', { method: 'POST', body: form });
+      onCreated(created);
     } catch (err) {
       if (err.status !== 401) setError(err.message);
     } finally {
@@ -879,7 +1119,7 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, curr
         </button>
 
         <div className={`border-b px-6 py-4 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-          <h2 className="text-lg font-bold">{isEditing ? `Edit ${editingUser.name}` : 'Add New User'}</h2>
+          <h2 className="text-lg font-bold">Add New User</h2>
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 px-6 py-5">
@@ -902,11 +1142,11 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, curr
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="mb-1 block text-sm font-semibold">
-                Email{!isEditing && <span className="text-red-500">*</span>}
+                Email<span className="text-red-500">*</span>
               </label>
               <input
                 type="email"
-                required={!isEditing}
+                required
                 placeholder="name@example.com"
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
@@ -944,7 +1184,7 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, curr
             </select>
           </div>
 
-          {!isEditing && <div>
+          <div>
             <label className="mb-0.5 block text-sm font-semibold">
               Business Roles<span className="text-red-500">*</span>
             </label>
@@ -956,22 +1196,21 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, curr
               className="ref-input"
             >
               <option value="employee">Employee — Create/Edit Bills & Mark Work Complete</option>
-              {currentRole === 'owner' && <option value="admin">Admin — Limited Management & Work Reports</option>}
+              <option value="admin">Admin — Full Access (Manage Users, Delete Bills, Work Reports)</option>
             </select>
-          </div>}
+          </div>
 
-          {!isSelfEditing && <div>
+          <div>
             <label className="mb-1 block text-sm font-semibold">
-              {isEditing ? 'New password (optional)' : 'Login Password'}
-              {!isEditing && <span className="text-red-500">*</span>}
+              Login Password<span className="text-red-500">*</span>
             </label>
             <div className="relative">
               <input
                 type={showPassword ? 'text' : 'password'}
-                required={!isEditing}
-                minLength={form.password ? MIN_PASSWORD_LENGTH : undefined}
+                required
+                minLength={MIN_PASSWORD_LENGTH}
                 autoComplete="new-password"
-                placeholder={isEditing ? 'Leave blank to keep current password' : `Minimum ${MIN_PASSWORD_LENGTH} characters`}
+                placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`}
                 value={form.password}
                 onChange={(e) => setForm({ ...form, password: e.target.value })}
                 className="ref-input pr-11"
@@ -979,14 +1218,14 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, curr
               />
               <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
             </div>
-          </div>}
+          </div>
 
           <div className="flex items-center justify-between pt-3">
             <button type="button" onClick={onClose} className="rounded-lg px-3 py-2 text-sm font-semibold text-violet-600 hover:bg-violet-50">
               Cancel
             </button>
             <button type="submit" disabled={busy} className="rounded-xl bg-violet-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-violet-700 disabled:opacity-60">
-              {busy ? (isEditing ? 'Saving…' : 'Adding…') : (isEditing ? 'Save Changes' : 'Add User')}
+              {busy ? 'Adding…' : 'Add User'}
             </button>
           </div>
         </form>
@@ -995,15 +1234,14 @@ function AddNewUserModal({ theme, onClose, onCreated, request, currentRole, curr
   );
 }
 
-function TeamManagementView({ request, currentUserId, currentRole, theme }) {
+/* ---------------- Team / Users Section ---------------- */
+function TeamManagementView({ request, currentUserId, theme }) {
   const isDark = theme === 'dark';
-  const isOwner = currentRole === 'owner';
   const [users, setUsers] = useState([]);
   const [search, setSearch] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
-  const [editingUser, setEditingUser] = useState(null);
   const [confirmation, setConfirmation] = useState(null);
   const [textPrompt, setTextPrompt] = useState(null);
 
@@ -1134,9 +1372,7 @@ function TeamManagementView({ request, currentUserId, currentRole, theme }) {
               </tr>
             </thead>
             <tbody className={`divide-y ${isDark ? 'divide-gray-800' : 'divide-gray-100'}`}>
-              {filtered.map((u) => {
-                const canManageUser = isOwner || u.role === 'employee';
-                return (
+              {filtered.map((u) => (
                 <tr key={u.user_id} className={isDark ? 'hover:bg-white/5' : 'hover:bg-gray-50/70'}>
                   <td className="px-5 py-3.5">
                     <div className="flex items-center gap-2.5">
@@ -1153,34 +1389,22 @@ function TeamManagementView({ request, currentUserId, currentRole, theme }) {
                     {u.phone && <div className="font-mono opacity-65">+91 {u.phone}</div>}
                   </td>
                   <td className="px-5 py-3.5">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${u.role === 'owner' ? 'bg-amber-100 text-amber-800' : u.role === 'admin' ? 'bg-violet-100 text-violet-700' : 'bg-sky-100 text-sky-700'}`}>
-                      {u.role === 'owner' ? 'Owner Admin' : u.role === 'admin' ? 'Admin' : 'Employee'}
+                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${u.role === 'admin' ? 'bg-violet-100 text-violet-700' : 'bg-sky-100 text-sky-700'}`}>
+                      {u.role === 'admin' ? 'Admin' : 'Employee'}
                     </span>
                   </td>
                   <td className="px-5 py-3.5">
                     <div className="flex flex-wrap gap-1.5">
-                      {canManageUser && (
-                        <>
-                          <button type="button" onClick={() => setEditingUser(u)} className="rounded-lg border border-blue-300 bg-blue-50 px-2.5 py-1 text-xs font-semibold text-blue-800 hover:bg-blue-100">Edit</button>
-                          {u.user_id !== currentUserId && (
-                            <>
-                              <button type="button" onClick={() => resetPassword(u.user_id)} className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset Pass</button>
-                              <button type="button" onClick={() => updateEmail(u.user_id)} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100">Email</button>
-                              {isOwner && (
-                                <button type="button" onClick={() => toggleRole(u.user_id, u.role === 'admin' ? 'employee' : 'admin')} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100">
-                                  Make {u.role === 'admin' ? 'Employee' : 'Admin'}
-                                </button>
-                              )}
-                              <button type="button" onClick={() => removeUser(u.user_id)} className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100">Delete</button>
-                            </>
-                          )}
-                        </>
-                      )}
+                      <button type="button" onClick={() => resetPassword(u.user_id)} className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset Pass</button>
+                      <button type="button" onClick={() => updateEmail(u.user_id)} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100">Email</button>
+                      <button type="button" onClick={() => toggleRole(u.user_id, u.role === 'admin' ? 'employee' : 'admin')} disabled={u.user_id === currentUserId} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-40">
+                        Make {u.role === 'admin' ? 'Employee' : 'Admin'}
+                      </button>
+                      <button type="button" onClick={() => removeUser(u.user_id)} disabled={u.user_id === currentUserId} className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40">Delete</button>
                     </div>
                   </td>
                 </tr>
-                );
-              })}
+              ))}
             </tbody>
           </table>
         </div>
@@ -1190,27 +1414,10 @@ function TeamManagementView({ request, currentUserId, currentRole, theme }) {
         <AddNewUserModal
           theme={theme}
           request={request}
-          currentRole={currentRole}
-          currentUserId={currentUserId}
           onClose={() => setShowAddModal(false)}
           onCreated={(created) => {
             setShowAddModal(false);
             setNotice(`User "${created.name}" created! Login ID: "${created.user_id}".`);
-            load();
-          }}
-        />
-      )}
-      {editingUser && (
-        <AddNewUserModal
-          theme={theme}
-          request={request}
-          currentRole={currentRole}
-          currentUserId={currentUserId}
-          editingUser={editingUser}
-          onClose={() => setEditingUser(null)}
-          onCreated={() => {
-            setEditingUser(null);
-            setNotice(`User "${editingUser.user_id}" updated.`);
             load();
           }}
         />
@@ -1240,6 +1447,7 @@ function TeamManagementView({ request, currentUserId, currentRole, theme }) {
   );
 }
 
+/* ---------------- Refrens-style 2-Column Settings View ---------------- */
 function SettingsView({
   user,
   isAdmin,
@@ -1366,6 +1574,7 @@ function SettingsView({
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+      {/* Left Settings Menu (Refrens layout) */}
       <div className={`flex flex-col justify-between rounded-2xl border p-3 shadow-xs lg:col-span-3 lg:min-h-[460px] ${cardBg}`}>
         <div className="space-y-1">
           {navItems.map((item) => {
@@ -1404,6 +1613,7 @@ function SettingsView({
         )}
       </div>
 
+      {/* Right Settings Content */}
       <div className={`rounded-2xl border p-6 shadow-xs lg:col-span-9 ${cardBg}`}>
         {tab === 'personal' && (
           <div>
@@ -1604,6 +1814,7 @@ function SettingsView({
         )}
       </div>
 
+      {/* Change Password Modal */}
       {showChangePwModal && (
         <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setShowChangePwModal(false)}>
           <div onClick={(e) => e.stopPropagation()} className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -1653,13 +1864,13 @@ function SettingsView({
   );
 }
 
+/* ---------------- Main Billing Dashboard (Refrens SaaS Layout) ---------------- */
 function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onOpenTrack }) {
   const { token, user } = session;
-  const isOwner = user.role === 'owner';
-  const isAdmin = user.role === 'admin' || isOwner;
+  const isAdmin = user.role === 'admin';
 
-  const [activeNav, setActiveNav] = useState('bills');
-  const [billTab, setBillTab] = useState('all');
+  const [activeNav, setActiveNav] = useState('bills'); // 'bills' | 'team' | 'stats' | 'settings'
+  const [billTab, setBillTab] = useState('all'); // 'all' | 'received' | 'in_progress' | 'completed' | 'due'
   const [showFilters, setShowFilters] = useState(false);
   const [filterItem, setFilterItem] = useState('');
   const [filterWorker, setFilterWorker] = useState('');
@@ -1715,6 +1926,13 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [measurementBill, setMeasurementBill] = useState(null);
   const [readyWhatsAppBill, setReadyWhatsAppBill] = useState(null);
   const [sendingReadyWhatsApp, setSendingReadyWhatsApp] = useState(false);
+  const [paymentBill, setPaymentBill] = useState(null);
+  const [payAmountInput, setPayAmountInput] = useState('');
+  const [payMethodInput, setPayMethodInput] = useState('UPI');
+  const [payRefInput, setPayRefInput] = useState('');
+  const [payUpiOverride, setPayUpiOverride] = useState(() => localStorage.getItem('bbs_shop_upi_id') || '');
+  const [recordingPayment, setRecordingPayment] = useState(false);
+  const [paymentError, setPaymentError] = useState('');
 
   const [employeeUsers, setEmployeeUsers] = useState([]);
   const [workTrackingError, setWorkTrackingError] = useState('');
@@ -1755,6 +1973,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     localStorage.setItem(THEME_KEY, next);
   };
 
+  // Keyboard shortcuts: Ctrl+K (search), Alt+N (new bill), Esc (close modals)
   useEffect(() => {
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
@@ -1784,6 +2003,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     return () => clearInterval(t);
   }, []);
 
+  // Load workers once for filters & assignment
   useEffect(() => {
     request('/api/workers').then(setEmployeeUsers).catch(() => {});
   }, [request]);
@@ -1836,6 +2056,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     if (activeNav === 'stats') loadWorkStats();
   }, [activeNav, loadWorkStats]);
 
+  // Visibility-aware polling
   useEffect(() => {
     loadBills();
     const t = setInterval(() => { if (!document.hidden) loadBills(); }, 45000);
@@ -1957,12 +2178,35 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     );
   };
 
+  // Auto-open tracking link with Bill No + Unique Code pre-filled!
   const getAutoTrackUrl = (bill) => {
     const origin = window.location.protocol === 'file:' ? 'http://localhost:8000' : window.location.origin;
     if (bill && bill.billNo && bill.tracking_code) {
       return `${origin}/track?billNo=${encodeURIComponent(bill.billNo)}&code=${encodeURIComponent(bill.tracking_code)}`;
     }
     return `${origin}/track`;
+  };
+
+  const getAmountQrUrl = (bill) => {
+    const origin = window.location.protocol === 'file:' ? 'http://localhost:8000' : window.location.origin;
+    if (!bill || !bill.billNo || !bill.tracking_code) return '';
+    const upiId = (payUpiOverride || localStorage.getItem('bbs_shop_upi_id') || '').trim();
+    const q = new URLSearchParams({ billNo: String(bill.billNo), code: String(bill.tracking_code) });
+    if (upiId) q.set('upi', upiId);
+    return `${origin}/api/public/qr?${q.toString()}`;
+  };
+
+  const buildWhatsAppPaymentSection = (bill) => {
+    const pendingNum = Math.max(0, Number(bill?.pending) || 0);
+    if (pendingNum <= 0) return '';
+    const trackUrl = getAutoTrackUrl(bill);
+    const qrUrl = getAmountQrUrl(bill);
+    const upiId = (payUpiOverride || localStorage.getItem('bbs_shop_upi_id') || '').trim();
+    const upiLine = upiId
+      ? `\n📲 Direct UPI Pay Link: upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('Kalyani Embroidery')}&am=${encodeURIComponent(pendingNum.toFixed(2))}&tn=${encodeURIComponent(`Bill #${bill.billNo}`)}&cu=INR`
+      : '';
+    const qrLine = qrUrl ? `\n🧾 Exact ₹${pendingNum} QR Code: ${qrUrl}` : '';
+    return `\n💳 বাকি টাকা (₹${pendingNum}) পেমেন্ট করতে লিংকে যান: ${trackUrl}${qrLine}${upiLine}`;
   };
 
   const buildReadyWhatsAppMessage = (bill) => {
@@ -1972,7 +2216,8 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       ? `\n🔑 Unique Code: ${bill.tracking_code}\n🔗 লাইভ স্ট্যাটাস দেখুন: ${getAutoTrackUrl(bill)}`
       : '';
     const pendingText = Number(bill.pending) > 0 ? `₹${bill.pending}` : '₹0 (Paid)';
-    return `Hello ${bill.name},\n\nআপনার কাজ সম্পন্ন হয়েছে! (Order Ready) ✅\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}${workerText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending (Due): ${pendingText}${codeText}\n\nদোকান থেকে ডেলিভারি নিয়ে যাবেন। ধন্যবাদ — Kalyani Embroidery`;
+    const paymentText = buildWhatsAppPaymentSection(bill);
+    return `Hello ${bill.name},\n\nআপনার কাজ সম্পন্ন হয়েছে! (Order Ready) ✅\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}${workerText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending (Due): ${pendingText}${codeText}${paymentText}\n\nদোকান থেকে ডেলিভারি নিয়ে যাবেন। ধন্যবাদ — Kalyani Embroidery`;
   };
 
   const sendReadyWhatsAppNow = async (bill) => {
@@ -1992,17 +2237,63 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     }
   };
 
+  const openPaymentModal = (bill) => {
+    setPaymentBill(bill);
+    setPayAmountInput(String(Math.max(0, Number(bill.pending) || 0)));
+    setPayMethodInput('UPI');
+    setPayRefInput('');
+    setPaymentError('');
+  };
+
+  const handleRecordPayment = async (e) => {
+    e.preventDefault();
+    if (!paymentBill) return;
+    setPaymentError('');
+    const amt = Number(payAmountInput);
+    const maxDue = Math.max(0, Number(paymentBill.pending) || 0);
+    if (!Number.isFinite(amt) || amt <= 0) {
+      return setPaymentError('Valid payment amount দিন (0-er beshi).');
+    }
+    if (amt > maxDue + 0.001) {
+      return setPaymentError(`Pending due (₹${maxDue})-er beshi amount dewa jabe na.`);
+    }
+    if (payUpiOverride.trim()) {
+      localStorage.setItem('bbs_shop_upi_id', payUpiOverride.trim());
+    }
+    setRecordingPayment(true);
+    try {
+      const updated = await request(`/api/bills/${paymentBill.id}/record-payment`, {
+        method: 'POST',
+        body: {
+          payAmount: amt,
+          method: payMethodInput,
+          paymentRef: payRefInput.trim(),
+        },
+      });
+      setBills((prev) => prev.map((b) => (b.id === paymentBill.id ? { ...b, ...updated } : b)));
+      setMeasurementBill((b) => (b?.id === paymentBill.id ? { ...b, ...updated } : b));
+      await loadWorkActivity();
+      setPaymentBill(null);
+    } catch (err) {
+      if (err.status !== 401) setPaymentError(err.message);
+    } finally {
+      setRecordingPayment(false);
+    }
+  };
+
   const sendWhatsApp = (bill) => {
     const deliveryDateText = bill.delivery_date ? `\n📅 Delivery Date: ${formatDateDDMMYY(bill.delivery_date)}` : '';
     const codeText = bill.tracking_code
       ? `\n🔑 Unique Code: ${bill.tracking_code}\n🔗 Order Status Link: ${getAutoTrackUrl(bill)}`
       : '';
-    const msg = `Hello ${bill.name},\n\nYour Bill Details (Kalyani Embroidery):\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending Amount: ₹${bill.pending}${codeText}\n\nThank you!`;
+    const paymentText = buildWhatsAppPaymentSection(bill);
+    const msg = `Hello ${bill.name},\n\nYour Bill Details (Kalyani Embroidery):\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending Amount: ₹${bill.pending}${codeText}${paymentText}\n\nThank you!`;
     requestConfirmation('Send WhatsApp message?', `Bill details & auto-track link for ${bill.name} will open in WhatsApp.`, () => {
       window.open(`https://wa.me/${bill.phone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
     }, 'Open WhatsApp');
   };
 
+  // Start Work (In Progress)
   const updateWorkStatusInProgress = async (bill, workerId = '') => {
     setSavingWorkTracking(true);
     setWorkTrackingError('');
@@ -2023,6 +2314,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     }
   };
 
+  // Mark Complete -> Triggers WhatsApp Popup!
   const markWorkComplete = (bill, workerId = '') => {
     const worker = isAdmin ? employeeUsers.find((a) => a.user_id === workerId) : null;
     if (isAdmin && !worker) {
@@ -2147,6 +2439,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       case 'work_status_updated': return `${activity.actor_name} updated status — ${billLabel} (${activity.target_worker_name}).`;
       case 'work_completed': return `${activity.actor_name} marked job complete for ${activity.target_worker_name} — ${billLabel}.`;
       case 'ready_whatsapp_sent': return `${activity.actor_name} sent Order Ready WhatsApp — ${activity.customer_name} (${activity.target_worker_name}).`;
+      case 'payment_recorded': return `${activity.actor_name} recorded payment ${activity.target_worker_name} for ${activity.customer_name} · Bill #${activity.bill_no}.`;
       case 'work_assigned': return `${activity.actor_name} reassigned job to ${activity.target_worker_name} — ${billLabel}.`;
       case 'work_change_requested': return `${activity.actor_name} requested reassignment to ${activity.target_worker_name} — ${billLabel}.`;
       case 'work_change_accepted': return `${activity.actor_name} accepted reassignment to ${activity.target_worker_name} — ${billLabel}.`;
@@ -2155,6 +2448,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     }
   };
 
+  // Filtering + Tabbing
   const q = searchTerm.trim().toLowerCase();
   const filteredBills = bills.filter((bill) => {
     const stage = getBillWorkStage(bill);
@@ -2190,6 +2484,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     URL.revokeObjectURL(url);
   };
 
+  // Delivery Reminder logic
   const [todayY, todayM, todayD] = todayDate.split('-').map(Number);
   const reminderLimitDate = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 3));
   const tomorrowDateValue = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 1));
@@ -2258,8 +2553,9 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
   return (
     <div className={`flex min-h-screen flex-col ${isDark ? 'is-dark bg-[#111521] text-gray-100' : 'bg-[#f8f9fc] text-gray-900'}`}>
-      <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-1 bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#6366f1] px-2 text-white shadow-sm sm:gap-3 sm:px-5">
-        <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+      {/* Top Refrens-style Purple Navbar */}
+      <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-3 bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#6366f1] px-3 text-white shadow-sm sm:px-5">
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
@@ -2274,27 +2570,29 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           </button>
         </div>
 
-        <div className="relative flex min-w-0 max-w-md flex-1 items-center">
+        {/* Center Global Search Bar (Ctrl+K) */}
+        <div className="relative flex max-w-md flex-1 items-center">
           <span className="pointer-events-none absolute left-3 text-white/70"><IconSearch /></span>
           <input
             ref={searchInputRef}
             type="text"
-            placeholder="Search bills…"
+            placeholder="Search bills, customer, phone, code…"
             value={searchTerm}
             onChange={(e) => { setSearch(e.target.value); if (activeNav !== 'bills') setActiveNav('bills'); }}
-            className="min-w-0 w-full rounded-xl bg-white/15 py-1.5 pl-9 pr-2 text-sm text-white placeholder-white/70 outline-none ring-1 ring-white/15 focus:bg-white/20 focus:ring-white/40 sm:pr-14"
+            className="w-full rounded-xl bg-white/15 py-1.5 pl-9 pr-14 text-sm text-white placeholder-white/70 outline-none ring-1 ring-white/15 focus:bg-white/20 focus:ring-white/40"
           />
           <span className="pointer-events-none absolute right-2.5 hidden rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 sm:inline">Ctrl K</span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-0 sm:gap-2.5">
+        {/* Right Actions */}
+        <div className="flex items-center gap-1.5 sm:gap-2.5">
           <HeaderClock />
 
           <button
             type="button"
             onClick={onOpenTrack}
             title="Open Customer Tracking Page"
-            className="hidden items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/25 lg:inline-flex"
+            className="hidden items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/25 sm:inline-flex"
           >
             <IconTrack /> <span>Track Page</span>
           </button>
@@ -2303,11 +2601,12 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             type="button"
             onClick={toggleTheme}
             title="Switch theme"
-            className="rounded-lg p-1.5 hover:bg-white/15 sm:p-2"
+            className="rounded-lg p-2 hover:bg-white/15"
           >
             {theme === 'light' ? <IconMoon /> : <IconSun />}
           </button>
 
+          {/* Notifications Bell */}
           <div className="relative">
             <button
               type="button"
@@ -2321,7 +2620,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 }
               }}
               aria-label="Notifications"
-              className="relative rounded-lg p-1.5 hover:bg-white/15 sm:p-2"
+              className="relative rounded-lg p-2 hover:bg-white/15"
             >
               <IconBell />
               {unreadCount > 0 && (
@@ -2353,22 +2652,24 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             )}
           </div>
 
+          {/* User Avatar Button */}
           <button
             type="button"
             onClick={() => setActiveNav('settings')}
             title="Profile & Settings"
-            className="flex items-center gap-2 rounded-full bg-white/15 py-1 pl-1 pr-1 text-left hover:bg-white/25 sm:pr-2.5"
+            className="flex items-center gap-2 rounded-full bg-white/15 py-1 pl-1 pr-2.5 text-left hover:bg-white/25"
           >
             <div className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-violet-700">
               {avatarUrl ? <img src={avatarUrl} alt="Avatar" className="h-full w-full object-cover" /> : (user.name || user.user_id).slice(0, 1).toUpperCase()}
             </div>
-            <span className="hidden text-xs font-semibold lg:inline">{user.name}</span>
+            <span className="hidden text-xs font-semibold sm:inline">{user.name}</span>
           </button>
         </div>
       </header>
-      <MobileDateTime isDark={isDark} />
 
+      {/* Body Layout: Slim Refrens Left Sidebar + Main Workspace */}
       <div className="flex flex-1">
+        {/* Desktop Sidebar */}
         <aside className={`hidden w-16 shrink-0 flex-col items-center justify-between border-r py-4 md:flex ${isDark ? 'border-gray-800 bg-[#151927]' : 'border-gray-200 bg-white'}`}>
           <div className="flex flex-col items-center gap-2">
             <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-gray-900 text-xs font-bold text-white shadow-xs" title="Kalyani Embroidery">
@@ -2404,6 +2705,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           </button>
         </aside>
 
+        {/* Mobile Nav Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 bg-slate-950/50 md:hidden" onClick={() => setMobileMenuOpen(false)}>
             <div onClick={(e) => e.stopPropagation()} className={`flex h-full w-64 flex-col justify-between p-4 shadow-2xl ${isDark ? 'bg-[#151927] text-white' : 'bg-white text-gray-900'}`}>
@@ -2439,13 +2741,15 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           </div>
         )}
 
-        <main className="min-w-0 flex-1 p-3 sm:p-6">
+        {/* Main Workspace Content */}
+        <main className="min-w-0 flex-1 p-4 sm:p-6">
           {error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
 
           {activeNav === 'bills' && (
             <div className="space-y-5">
+              {/* Top Row: Title + "+ Create New" pink button (Refrens style) */}
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="min-w-0">
+                <div>
                   <h1 className="text-xl font-bold">Bills & Orders</h1>
                   <div className="mt-2.5 flex items-center gap-3 overflow-x-auto border-b border-gray-200/70 pb-0.5 text-xs whitespace-nowrap sm:gap-5 sm:text-sm">
                     {[
@@ -2489,6 +2793,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 </div>
               </div>
 
+              {/* Collapsible Filters Bar (Refrens style) */}
               <div className={`rounded-xl border px-4 py-2.5 ${cardBg}`}>
                 <div className="flex items-center justify-between">
                   <button
@@ -2528,6 +2833,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 )}
               </div>
 
+              {/* KPI Summary Strip: compact 3-col on mobile, spacious on desktop */}
               <div className="grid grid-cols-3 gap-2 sm:gap-3">
                 <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
                   <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Bills</p>
@@ -2543,97 +2849,8 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 </div>
               </div>
 
-              <div className="space-y-3 sm:hidden">
-                {filteredBills.length > 0 ? filteredBills.map((bill) => {
-                  const stage = getBillWorkStage(bill);
-                  return (
-                    <article key={bill.id} className={`min-w-0 rounded-xl border p-3 shadow-xs ${cardBg}`}>
-                      <div className="flex min-w-0 items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <button type="button" onClick={() => setMeasurementBill(bill)} className="block max-w-full break-words text-left text-sm font-bold text-violet-600 hover:underline">
-                            {bill.name}
-                          </button>
-                          <p className="mt-0.5 text-[11px] opacity-70">Bill #{bill.billNo}</p>
-                        </div>
-                        {stage === 'completed' ? (
-                          <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-1 text-[10px] font-bold text-emerald-800">✓ সম্পন্ন</span>
-                        ) : stage === 'in_progress' ? (
-                          <span className="shrink-0 rounded-full bg-blue-100 px-2 py-1 text-[10px] font-bold text-blue-800">🧵 কাজ চলছে</span>
-                        ) : (
-                          <span className="shrink-0 rounded-full bg-amber-100 px-2 py-1 text-[10px] font-bold text-amber-800">অপেক্ষায়</span>
-                        )}
-                      </div>
-
-                      <div className="mt-2 border-t border-gray-200/60 pt-2 text-[11px] leading-relaxed">
-                        <p className="break-words"><span className="font-semibold">Created:</span> {formatDateTime(bill.created_at)}</p>
-                        <p className="break-words"><span className="font-semibold">Created by:</span> {bill.created_by_name || bill.created_by || '—'}</p>
-                      </div>
-
-                      <div className="mt-2 grid grid-cols-2 gap-x-3 gap-y-2 border-t border-gray-200/60 pt-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="text-[10px] opacity-60">Phone</p>
-                          <p className="break-all font-mono">+{bill.phone || '—'}</p>
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[10px] opacity-60">Item</p>
-                          <p className="break-words">{bill.item || '—'}</p>
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[10px] opacity-60">Unique code</p>
-                          <p className="break-all font-mono text-violet-600">{bill.tracking_code || '—'}</p>
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[10px] opacity-60">Delivery date</p>
-                          <p className="break-words font-semibold">{formatDateDDMMYY(bill.delivery_date)}</p>
-                        </div>
-                      </div>
-
-                      <div className="mt-2 grid grid-cols-3 gap-2 border-t border-gray-200/60 pt-2 text-xs">
-                        <div className="min-w-0">
-                          <p className="text-[10px] opacity-60">Total</p>
-                          <p className="break-words font-bold text-violet-600">₹{bill.amount}</p>
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[10px] opacity-60">Advance</p>
-                          <p className="break-words font-semibold text-emerald-600">₹{bill.down}</p>
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-[10px] opacity-60">Due</p>
-                          <p className={`break-words font-semibold ${Number(bill.pending) > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>₹{bill.pending}</p>
-                        </div>
-                      </div>
-
-                      {(bill.assigned_to_name || bill.work_completed_by_name) && (
-                        <p className="mt-2 break-words border-t border-gray-200/60 pt-2 text-[11px]">
-                          <span className="font-semibold">{stage === 'completed' ? 'Completed by:' : 'Assigned to:'}</span>{' '}
-                          {stage === 'completed' ? bill.work_completed_by_name : bill.assigned_to_name}
-                        </p>
-                      )}
-
-                      <div className="mt-3 flex flex-wrap gap-1.5 border-t border-gray-200/60 pt-2">
-                        <button type="button" onClick={() => setMeasurementBill(bill)} className="rounded-lg bg-violet-600 px-2.5 py-1.5 text-[11px] font-bold text-white">মাপ</button>
-                        {!bill.work_completed_by && (
-                          <button type="button" onClick={() => isAdmin ? setMeasurementBill(bill) : markWorkComplete(bill)} disabled={savingWorkTracking} className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-[11px] font-semibold text-white disabled:opacity-50">কাজ সম্পন্ন</button>
-                        )}
-                        {bill.work_completed_by && Number(bill.ready_whatsapp_sent) !== 1 && (
-                          <button type="button" onClick={() => setReadyWhatsAppBill(bill)} className="rounded-lg bg-amber-500 px-2.5 py-1.5 text-[11px] font-semibold text-white">Ready Msg</button>
-                        )}
-                        <button type="button" onClick={() => sendWhatsApp(bill)} className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1.5 text-[11px] font-semibold text-emerald-800">WhatsApp</button>
-                        <button type="button" onClick={() => handleEdit(bill)} className="rounded-lg border border-gray-300 px-2.5 py-1.5 text-[11px] font-semibold dark:border-gray-700">Edit</button>
-                        {isOwner && (
-                          <button type="button" onClick={() => handleDeleteBill(bill.id)} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1.5 text-[11px] font-semibold text-red-700">Delete</button>
-                        )}
-                      </div>
-                    </article>
-                  );
-                }) : (
-                  <div className={`rounded-xl border px-4 py-8 text-center text-sm opacity-65 ${cardBg}`}>
-                    No bills to show. Click “+ Create New” to add your first bill.
-                  </div>
-                )}
-              </div>
-
-              <div className={`hidden overflow-hidden rounded-2xl border shadow-xs sm:block ${cardBg}`}>
+              {/* Bills Table */}
+              <div className={`overflow-hidden rounded-2xl border shadow-xs ${cardBg}`}>
                 <div className="overflow-x-auto">
                   <table className="w-full text-left text-xs whitespace-nowrap sm:text-sm">
                     <thead className={isDark ? 'bg-gray-900/70 text-gray-300' : 'bg-gray-50 text-gray-600'}>
@@ -2657,7 +2874,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                               <button type="button" onClick={() => setMeasurementBill(bill)} className="font-semibold text-violet-600 hover:underline">
                                 {bill.name}
                               </button>
-                              <div className="text-[11px] opacity-60">{formatDateTime(bill.created_at)} · by {bill.created_by_name || bill.created_by || '—'}</div>
+                              <div className="text-[11px] opacity-60">{formatDateDDMMYY(bill.created_at)} · by {bill.created_by_name || bill.created_by || '—'}</div>
                             </td>
                             <td className="px-4 py-3 font-mono text-xs">+{bill.phone}</td>
                             <td className="px-4 py-3">
@@ -2721,9 +2938,12 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                                     📩 Ready Msg বাকি
                                   </button>
                                 )}
+                                {Number(bill.pending) > 0 && (
+                                  <button type="button" onClick={() => openPaymentModal(bill)} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100">💳 Pay / UPI</button>
+                                )}
                                 <button type="button" onClick={() => sendWhatsApp(bill)} className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100">WhatsApp</button>
                                 <button type="button" onClick={() => handleEdit(bill)} className="rounded-lg border border-gray-300 px-2.5 py-1 text-xs font-semibold hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-white/5">Edit</button>
-                                {isOwner && (
+                                {isAdmin && (
                                   <button type="button" onClick={() => handleDeleteBill(bill.id)} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100">Delete</button>
                                 )}
                               </div>
@@ -2746,7 +2966,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           )}
 
           {activeNav === 'team' && isAdmin && (
-            <TeamManagementView request={request} currentUserId={user.user_id} currentRole={user.role} theme={theme} />
+            <TeamManagementView request={request} currentUserId={user.user_id} theme={theme} />
           )}
 
           {activeNav === 'stats' && isAdmin && (
@@ -2811,6 +3031,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </main>
       </div>
 
+      {/* Create / Edit Bill Modal */}
       {showBillModal && (
         <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setShowBillModal(false)}>
           <div onClick={(e) => e.stopPropagation()} className={`pop-in relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border shadow-2xl ${cardBg}`}>
@@ -2858,6 +3079,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 </div>
               </div>
 
+              {/* Item Picker */}
               <div ref={itemPickerRef} className="relative">
                 <label className="mb-1 block text-xs font-semibold">Items & Quantity</label>
                 <button type="button" onClick={() => setShowItemOptions(!showItemOptions)} className="ref-input flex items-center justify-between text-left">
@@ -2884,6 +3106,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 )}
               </div>
 
+              {/* Garment Measurements */}
               <div ref={measurementPickerRef}>
                 <button type="button" onClick={() => setShowMeasurementOptions(!showMeasurementOptions)} className="ref-input flex items-center justify-between text-left font-semibold">
                   <span>পোশাকের মাপ (ইঞ্চি)</span>
@@ -2940,6 +3163,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
+      {/* Measurements & Work Status Modal */}
       {measurementBill && (
         <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setMeasurementBill(null)}>
           <div onClick={(e) => e.stopPropagation()} className={`pop-in max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -2963,6 +3187,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
               {!measurementBill.work_completed_by && (
                 <div className="mt-3 space-y-3 border-t border-gray-200/60 pt-3">
+                  {/* Optional: Mark In Progress */}
                   <div className="flex flex-wrap items-end gap-2">
                     {isAdmin && (
                       <label className="flex-1 text-xs font-semibold">
@@ -2983,6 +3208,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                     </button>
                   </div>
 
+                  {/* Mark Complete -> Opens WhatsApp Popup */}
                   <div className="space-y-2 border-t border-gray-200/60 pt-3">
                     {isAdmin && (
                       <label className="block text-xs font-semibold">
@@ -3068,6 +3294,93 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
+      {/* Record Payment & UPI QR Modal */}
+      {paymentBill && (
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs" onClick={() => setPaymentBill(null)}>
+          <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} className={`pop-in max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
+            <div className="mb-3 flex items-start justify-between">
+              <div>
+                <h2 className="text-lg font-bold text-violet-600">💳 Collect Payment & UPI QR</h2>
+                <p className="text-xs opacity-70">{paymentBill.name} · Bill #{paymentBill.billNo} · Due: ₹{paymentBill.pending}</p>
+              </div>
+              <button type="button" onClick={() => setPaymentBill(null)} className="opacity-60 hover:opacity-100">✕</button>
+            </div>
+
+            {paymentError && <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{paymentError}</div>}
+
+            <div className={`mb-4 rounded-xl border p-3 ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'}`}>
+              <label className="mb-1 block text-[11px] font-semibold opacity-75">Shop UPI ID (QR / UPI App link-er jonno)</label>
+              <input
+                type="text"
+                value={payUpiOverride}
+                onChange={(e) => setPayUpiOverride(e.target.value)}
+                placeholder="যেমন: shopname@okaxis বা Render env UPI_ID"
+                className="ref-input py-1.5 text-xs"
+              />
+              {payUpiOverride.trim() && Number(payAmountInput) > 0 && (
+                <div className="mt-3 flex flex-col items-center gap-2">
+                  <UpiQrBox
+                    upiId={payUpiOverride.trim()}
+                    merchantName="Kalyani Embroidery"
+                    amount={Number(payAmountInput)}
+                    note={`Bill #${paymentBill.billNo}`}
+                  />
+                  <a
+                    href={`upi://pay?pa=${encodeURIComponent(payUpiOverride.trim())}&pn=${encodeURIComponent('Kalyani Embroidery')}&am=${encodeURIComponent(Number(payAmountInput).toFixed(2))}&tn=${encodeURIComponent(`Bill #${paymentBill.billNo}`)}&cu=INR`}
+                    className="inline-flex w-full items-center justify-center rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
+                  >
+                    📲 Open UPI App (₹{Number(payAmountInput)})
+                  </a>
+                </div>
+              )}
+            </div>
+
+            <form onSubmit={handleRecordPayment} className="space-y-3">
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Received Amount (₹)*</label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    min="0.01"
+                    max={Math.max(0, Number(paymentBill.pending) || 0)}
+                    required
+                    value={payAmountInput}
+                    onChange={(e) => setPayAmountInput(e.target.value)}
+                    className="ref-input py-1.5 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-semibold">Method</label>
+                  <select value={payMethodInput} onChange={(e) => setPayMethodInput(e.target.value)} className="ref-input py-1.5 text-sm">
+                    <option value="UPI">UPI</option>
+                    <option value="Cash">Cash</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-semibold">UTR / Note (Optional)</label>
+                <input
+                  type="text"
+                  maxLength={80}
+                  value={payRefInput}
+                  onChange={(e) => setPayRefInput(e.target.value)}
+                  placeholder="যেমন: UTR / payment note"
+                  className="ref-input py-1.5 text-xs"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-2">
+                <button type="button" onClick={() => setPaymentBill(null)} className="rounded-lg px-4 py-2 text-xs font-semibold">Cancel</button>
+                <button type="submit" disabled={recordingPayment} className="rounded-xl bg-violet-600 px-5 py-2 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-60">
+                  {recordingPayment ? 'Updating…' : '✓ Save & Update Due'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Order Ready WhatsApp Popup (Send Now / Send Later) */}
       {readyWhatsAppBill && (
         <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
           <div role="dialog" aria-modal="true" className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -3102,6 +3415,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
+      {/* Pending Work Change Request Popup */}
       {activeWorkChangeRequest && (
         <div className="fixed inset-0 z-[135] flex items-center justify-center bg-slate-950/65 p-4">
           <div className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -3115,6 +3429,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
+      {/* Delivery Reminder Popup */}
       {activeDeliveryAlert && (
         <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/65 p-4">
           <div className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
@@ -3139,6 +3454,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
+      {/* Toast Notification */}
       {incomingWorkActivity && (
         <div className={`pop-in fixed bottom-5 right-5 z-[120] w-80 rounded-2xl border p-4 shadow-2xl ${cardBg}`}>
           <div className="flex items-start justify-between gap-2">
@@ -3166,6 +3482,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   );
 }
 
+/* ---------------- Root App ---------------- */
 function App() {
   const [viewMode, setViewMode] = useState(() =>
     window.location.pathname === '/track' ? 'track' : 'app'
