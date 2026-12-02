@@ -1747,7 +1747,8 @@ app.post('/api/public/track', ah(async (req, res) => {
   const bill = await dbGet(
     `SELECT name, billNo, item, delivery_date, amount, down, pending, created_at,
             work_status, assigned_to_name,
-            work_completed_by, work_completed_by_name, work_completed_at
+            work_completed_by, work_completed_by_name, work_completed_at,
+            last_payment_ref, last_payment_method, last_payment_at
        FROM bills
       WHERE LOWER(TRIM(billNo)) = LOWER(?)
         AND UPPER(TRIM(tracking_code)) = UPPER(?)`,
@@ -1780,6 +1781,10 @@ app.post('/api/public/track', ah(async (req, res) => {
     is_completed: isCompleted,
     work_completed_by_name: bill.work_completed_by_name || '',
     work_completed_at: bill.work_completed_at || '',
+    payment_status: (Number(bill.pending) || 0) <= 0 ? 'paid' : (Number(bill.down) || 0) > 0 ? 'partial' : 'unpaid',
+    last_payment_ref: bill.last_payment_ref || '',
+    last_payment_method: bill.last_payment_method || '',
+    last_payment_at: bill.last_payment_at || '',
     upi_id: String(process.env.UPI_ID || '').trim(),
     merchant_name: String(process.env.UPI_MERCHANT_NAME || 'Kalyani Embroidery').trim() || 'Kalyani Embroidery',
   });
