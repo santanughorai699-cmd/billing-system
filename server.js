@@ -1214,6 +1214,15 @@ app.post('/api/bills/:id/record-payment', authRequired, ah(async (req, res) => {
   const nextPending = Math.max(0, Number((totalAmount - nextDown).toFixed(2)));
   const method = String(req.body?.method || 'UPI').trim().slice(0, 30) || 'UPI';
   const paymentRef = String(req.body?.paymentRef || '').trim().slice(0, 80);
+  if (paymentRef) {
+    const dupUtr = await dbGet(
+      "SELECT id FROM bills WHERE id != ? AND last_payment_method != 'UTR_PENDING' AND UPPER(TRIM(last_payment_ref)) = UPPER(?)",
+      [bill.id, paymentRef]
+    );
+    if (dupUtr) {
+      return res.status(409).json({ detail: 'This UTR / reference is already recorded on another paid bill.' });
+    }
+  }
   const nowIso = new Date().toISOString();
 
   await dbRun(
@@ -1782,11 +1791,84 @@ app.post('/api/public/track', ah(async (req, res) => {
     work_completed_by_name: bill.work_completed_by_name || '',
     work_completed_at: bill.work_completed_at || '',
     payment_status: (Number(bill.pending) || 0) <= 0 ? 'paid' : (Number(bill.down) || 0) > 0 ? 'partial' : 'unpaid',
+    pending_verification: bill.last_payment_method === 'UTR_PENDING' && (Number(bill.pending) || 0) > 0,
     last_payment_ref: bill.last_payment_ref || '',
     last_payment_method: bill.last_payment_method || '',
     last_payment_at: bill.last_payment_at || '',
     upi_id: String(process.env.UPI_ID || '').trim(),
     merchant_name: String(process.env.UPI_MERCHANT_NAME || 'Kalyani Embroidery').trim() || 'Kalyani Embroidery',
+  });
+}));
+
+// Public customer UTR claim endpoint: NEVER marks the bill as paid automatically!
+// Requires a valid 12-digit UPI UTR / Reference number and stores it as a pending verification claim
+// for the shop owner/staff to verify against their actual bank/UPI statement.
+app.post('/api/public/submit-utr', ah(async (req, res) => {
+  const ip = clientIp(req);
+  const ipKey = `track-ip:${ip}`;
+  const locked = await lockedForMs(ipKey);
+  if (locked) return sendTooMany(res, locked);
+
+  const billNo = String(req.body.billNo ?? '').trim();
+  const code = String(req.body.code ?? '').trim().toUpperCase().replace(/\s+/g, '');
+  const utr = String(req.body.utr ?? '').trim().replace(/\s+/g, '');
+
+  if (!billNo || billNo.length > 50 || !code || code.length > 20) {
+    await recordFailure(ipKey, LIMITS.trackIp);
+    return res.status(400).json({ detail: 'Bill Number and Unique Code are required.' });
+  }
+  if (!/^[A-Za-z0-9]{10,22}$/.test(utr)) {
+    return res.status(400).json({ detail: 'Please enter a valid 12-digit UPI Transaction ID / UTR number.' });
+  }
+
+  const bill = await dbGet(
+    `SELECT *
+       FROM bills
+      WHERE LOWER(TRIM(billNo)) = LOWER(?)
+        AND UPPER(TRIM(tracking_code)) = UPPER(?)`,
+    [billNo, code]
+  );
+
+  if (!bill) {
+    await recordFailure(ipKey, LIMITS.trackIp);
+    return res.status(404).json({ detail: 'Bill number and unique code do not match.' });
+  }
+
+  const currentPending = Math.max(0, Number(bill.pending) || 0);
+  if (currentPending <= 0) {
+    return res.status(400).json({ detail: 'This bill is already paid.' });
+  }
+
+  const existingDuplicate = await dbGet(
+    'SELECT id, billNo FROM bills WHERE id != ? AND UPPER(TRIM(last_payment_ref)) = UPPER(?)',
+    [bill.id, utr]
+  );
+  if (existingDuplicate) {
+    return res.status(409).json({ detail: 'This UTR / Transaction ID has already been used on another bill.' });
+  }
+
+  await dbRun(
+    `UPDATE bills
+        SET last_payment_ref = ?, last_payment_method = 'UTR_PENDING'
+      WHERE id = ?`,
+    [utr, bill.id]
+  );
+
+  await logActivity({
+    event_type: 'utr_submitted',
+    actor_id: 'customer',
+    actor_name: `${bill.name} (Customer)`,
+    bill_id: bill.id,
+    bill_no: bill.billNo,
+    customer_name: bill.name,
+    target_worker_name: `UTR ${utr} (Verify ₹${currentPending})`,
+  });
+
+  return res.json({
+    ok: true,
+    pending_verification: true,
+    utr,
+    pending: currentPending,
   });
 }));
 

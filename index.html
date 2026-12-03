@@ -90,10 +90,7 @@ body {
 }
 
 .ref-auth-bg {
-  background:
-    radial-gradient(65% 50% at 15% 10%, rgba(124, 58, 237, 0.22), transparent 70%),
-    radial-gradient(55% 55% at 88% 92%, rgba(236, 72, 153, 0.16), transparent 70%),
-    linear-gradient(160deg, #f5f3ff 0%, #f8fafc 55%, #eef2ff 100%);
+  background-color: #f8f9fc;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -503,11 +500,11 @@ function ActionConfirmDialog({ theme, title, message, acceptLabel = 'Confirm', d
   return (
     <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
       <div role="alertdialog" aria-modal="true" className={`pop-in w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl ${isDark ? 'border-gray-700 bg-[#1a1f2e] text-white' : 'border-gray-200 bg-white text-gray-900'}`}>
-        <div className={`h-1 ${danger ? 'bg-red-600' : 'bg-gradient-to-r from-violet-600 to-fuchsia-600'}`} />
+        <div className={`h-1 ${danger ? 'bg-red-600' : 'bg-violet-600'}`} />
         <div className="p-6">
           <h2 className="text-lg font-bold">{title}</h2>
           <p className="mt-2 text-sm leading-relaxed opacity-75">{message}</p>
-          <div className="mt-6 flex justify-end gap-3">
+          <div className="mt-6 flex justify-end gap-4">
             <button type="button" onClick={onCancel} className={`rounded-lg px-4 py-2 text-sm font-semibold ${isDark ? 'text-gray-300 hover:bg-gray-800' : 'text-purple-700 hover:bg-purple-50'}`}>
               Cancel
             </button>
@@ -528,7 +525,7 @@ function TextEntryDialog({ theme, title, label, initialValue = '', password = fa
   return (
     <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
       <form onSubmit={(e) => { e.preventDefault(); onSubmit(value); }} className={`pop-in w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl ${isDark ? 'border-gray-700 bg-[#1a1f2e] text-white' : 'border-gray-200 bg-white text-gray-900'}`}>
-        <div className="h-1 bg-gradient-to-r from-violet-600 to-fuchsia-600" />
+        <div className="h-1 bg-violet-600" />
         <div className="p-6">
           <h2 className="text-lg font-bold">{title}</h2>
           <label className="mt-4 block text-sm font-medium">
@@ -549,7 +546,7 @@ function TextEntryDialog({ theme, title, label, initialValue = '', password = fa
             </div>
           </label>
           {password && <p className="mt-2 text-xs opacity-65">Minimum {MIN_PASSWORD_LENGTH} characters.</p>}
-          <div className="mt-6 flex justify-end gap-3">
+          <div className="mt-6 flex justify-end gap-4">
             <button type="button" onClick={onCancel} className={`rounded-lg px-4 py-2 text-sm font-semibold ${isDark ? 'text-gray-300 hover:bg-gray-800' : 'text-purple-700 hover:bg-purple-50'}`}>Cancel</button>
             <button type="submit" className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-700">Continue</button>
           </div>
@@ -566,7 +563,7 @@ function HeaderClock() {
     return () => clearInterval(t);
   }, []);
   return (
-    <span className="hidden lg:inline-flex items-center gap-1.5 rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-white/95">
+    <span className="hidden lg:inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-white/95">
       <span>{now.toLocaleDateString()}</span>
       <span className="opacity-50">•</span>
       <span className="font-mono">{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
@@ -635,6 +632,43 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
   }, []);
 
   const [justPaidBanner, setJustPaidBanner] = useState(false);
+  const [confirmingCustomerPay, setConfirmingCustomerPay] = useState(false);
+  const [customerUtr, setCustomerUtr] = useState('');
+  const [utrSubmittedMsg, setUtrSubmittedMsg] = useState('');
+
+  const handleCustomerSubmitUtr = async (e) => {
+    e.preventDefault();
+    if (!result || Number(result.pending) <= 0) return;
+    const cleanUtr = customerUtr.trim().replace(/\s+/g, '');
+    if (!/^[A-Za-z0-9]{10,22}$/.test(cleanUtr)) {
+      setError('সঠিক 12-digit UPI UTR / Transaction ID দিন (পেমেন্ট না করে সাবমিট করা যাবে না)।');
+      return;
+    }
+    setConfirmingCustomerPay(true);
+    setError('');
+    setUtrSubmittedMsg('');
+    try {
+      const claimRes = await api('/api/public/submit-utr', {
+        method: 'POST',
+        body: {
+          billNo: result.billNo,
+          code: code.trim().toUpperCase(),
+          utr: cleanUtr,
+        },
+      });
+      setResult((prev) => ({
+        ...prev,
+        pending_verification: true,
+        last_payment_ref: claimRes.utr,
+        last_payment_method: 'UTR_PENDING',
+      }));
+      setUtrSubmittedMsg(`UTR (${claimRes.utr}) দোকানে পাঠানো হয়েছে। দোকান থেকে ব্যাংক/UPI চেক করে কনফার্ম করলেই এখানে "Payment Done" দেখাবে।`);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setConfirmingCustomerPay(false);
+    }
+  };
 
   // Automatically look up if customer opened the WhatsApp auto-link (/track?billNo=...&code=...)
   useEffect(() => {
@@ -674,13 +708,13 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
 
   return (
     <div className="ref-auth-bg flex min-h-screen flex-col">
-      <header className="bg-gradient-to-r from-violet-700 via-purple-700 to-indigo-700 px-4 py-3.5 text-white shadow-md">
+      <header className="bg-gray-900 px-4 py-3.5 text-white shadow-sm">
         <div className="mx-auto flex max-w-4xl items-center justify-between">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/20 font-bold">K</div>
+            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 font-bold">K</div>
             <div>
               <p className="text-sm font-bold leading-tight">Kalyani Embroidery</p>
-              <p className="text-[11px] text-purple-200">Customer Order & Due Tracker</p>
+              <p className="text-[11px] text-gray-400">Customer Order & Due Tracker</p>
             </div>
           </div>
           {showLoginLink && onGoLogin && (
@@ -710,7 +744,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <div>
                 <label htmlFor="track-billno" className="mb-1 block text-xs font-semibold text-gray-700">Bill Number*</label>
                 <input
@@ -745,7 +779,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
 
           {result && (
             <div className="mt-6 rounded-2xl border border-purple-200 bg-purple-50/40 p-5">
-              <div className="flex items-start justify-between gap-3 border-b border-purple-100 pb-3">
+              <div className="flex items-start justify-between gap-4 border-b border-purple-100 pb-3">
                 <div>
                   <span className="text-xs font-semibold uppercase tracking-wider text-purple-700">Bill #{result.billNo}</span>
                   <h2 className="text-lg font-bold text-gray-900">{result.name}</h2>
@@ -759,10 +793,10 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                       : 'bg-amber-100 text-amber-800'
                 }`}>
                   {result.work_status === 'completed'
-                    ? '✓ Ready / সম্পন্ন'
+                    ? 'Ready / সম্পন্ন'
                     : result.work_status === 'in_progress'
-                      ? '🧵 কাজ চলছে'
-                      : '📋 Order Received'}
+                      ? 'In Progress / কাজ চলছে'
+                      : 'Order Received'}
                 </span>
               </div>
 
@@ -773,7 +807,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                   { step: 2, label: 'কাজ চলছে' },
                   { step: 3, label: 'কাজ সম্পন্ন' },
                 ].map((s) => (
-                  <div key={s.step} className="flex flex-col items-center gap-1.5">
+                  <div key={s.step} className="flex flex-col items-center gap-2">
                     <div className={`h-2 w-full rounded-full ${stageStep >= s.step ? 'bg-violet-600' : 'bg-gray-200'}`} />
                     <span className={stageStep >= s.step ? 'text-violet-800' : 'text-gray-400'}>{s.label}</span>
                   </div>
@@ -782,36 +816,36 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
 
               <div className="space-y-2 text-sm text-gray-800">
                 {result.item && (
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-gray-500">Item</span>
                     <span className="font-semibold text-right">{result.item}</span>
                   </div>
                 )}
-                <div className="flex justify-between gap-2">
+                <div className="flex justify-between gap-4">
                   <span className="text-gray-500">Delivery Date</span>
                   <span className="font-semibold">{formatDateDDMMYY(result.delivery_date)}</span>
                 </div>
                 {result.work_status === 'in_progress' && result.assigned_to_name && (
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-gray-500">কাজ করছেন</span>
                     <span className="font-semibold text-blue-700">{result.assigned_to_name}</span>
                   </div>
                 )}
                 {result.work_status === 'completed' && result.work_completed_by_name && (
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-gray-500">কাজ সম্পন্ন করেছেন</span>
                     <span className="font-semibold text-emerald-700">{result.work_completed_by_name}</span>
                   </div>
                 )}
                 {result.work_status === 'completed' && result.work_completed_at && (
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-gray-500">সম্পন্ন তারিখ</span>
                     <span className="font-medium">{formatDateDDMMYY(result.work_completed_at)}</span>
                   </div>
                 )}
               </div>
 
-              <div className="mt-4 grid grid-cols-3 gap-2 rounded-xl border border-gray-200 bg-white p-3 text-center">
+              <div className="mt-4 grid grid-cols-3 gap-4 rounded-xl border border-gray-200 bg-white p-3 text-center">
                 <div>
                   <p className="text-[11px] text-gray-500">Total</p>
                   <p className="text-sm font-bold text-gray-900">₹{result.amount}</p>
@@ -877,9 +911,38 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                       Shop UPI ID Render environment-e <strong>UPI_ID</strong> set korle ekhane QR &amp; direct UPI pay button chole asbe.
                     </p>
                   )}
-                  <p className="mt-2 text-[11px] text-gray-500">
-                    পেমেন্ট করার পর দোকান থেকে Advance/Due আপডেট হয়ে যাবে।
-                  </p>
+
+                  {(result.pending_verification || utrSubmittedMsg) ? (
+                    <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-xs text-amber-900">
+                      <p className="font-bold">⏳ Payment Verification Pending (দোকান থেকে চেক হচ্ছে)</p>
+                      <p className="mt-1">
+                        {utrSubmittedMsg || `আপনার দেওয়া UTR (${result.last_payment_ref}) যাচাই করা হচ্ছে। দোকান থেকে ব্যাংক/UPI চেক করে কনফার্ম করলে স্বয়ংক্রিয়ভাবে "Payment Done" হয়ে যাবে।`}
+                      </p>
+                    </div>
+                  ) : (
+                    <form onSubmit={handleCustomerSubmitUtr} className="mt-3 space-y-2 border-t border-gray-100 pt-3 text-left">
+                      <label className="block text-[11px] font-semibold text-gray-700">
+                        UPI পেমেন্ট করার পর ১২ সংখ্যার UTR / Transaction ID দিন*:
+                      </label>
+                      <input
+                        type="text"
+                        required
+                        minLength={10}
+                        maxLength={22}
+                        value={customerUtr}
+                        onChange={(e) => setCustomerUtr(e.target.value.replace(/[^A-Za-z0-9]/g, ''))}
+                        placeholder="যেমন: 432198765432 (12-digit UTR)"
+                        className="ref-input font-mono py-1.5 text-xs"
+                      />
+                      <button
+                        type="submit"
+                        disabled={confirmingCustomerPay}
+                        className="w-full rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-violet-700 disabled:opacity-60"
+                      >
+                        {confirmingCustomerPay ? 'Submitting UTR…' : '🔍 UTR পাঠান (Verify Payment)'}
+                      </button>
+                    </form>
+                  )}
                 </div>
               )}
             </div>
@@ -948,9 +1011,9 @@ function ForgotPasswordScreen({ onBack }) {
 
   return (
     <div className="ref-auth-bg flex min-h-screen flex-col">
-      <main className="flex flex-1 items-center justify-center px-4 py-10">
-        <div className="pop-in w-full max-w-md rounded-2xl border border-gray-200 bg-white p-7 shadow-xl">
-          <div className="mb-6 text-center">
+      <main className="flex flex-1 items-center justify-center px-4 py-8">
+        <div className="pop-in w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-xl sm:p-8">
+          <div className="mb-5 text-center">
             <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-lg font-bold text-white">K</div>
             <h1 className="text-2xl font-bold text-gray-900">Reset Password</h1>
             <p className="mt-1 text-sm text-gray-500">
@@ -996,7 +1059,7 @@ function ForgotPasswordScreen({ onBack }) {
             </form>
           )}
 
-          <div className="mt-5 text-center">
+          <div className="mt-4 text-center">
             <button type="button" onClick={onBack} className="text-sm font-semibold text-violet-700 hover:underline">
               ← Back to Sign In
             </button>
@@ -1041,10 +1104,10 @@ function LoginScreen({ onLogin, onOpenTrack }) {
 
   return (
     <div className="ref-auth-bg flex min-h-screen flex-col">
-      <main className="flex flex-1 items-center justify-center px-4 py-10">
-        <div className="pop-in w-full max-w-md rounded-2xl border border-gray-200 bg-white p-8 shadow-xl">
-          <div className="mb-6 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-violet-600 to-fuchsia-600 text-xl font-bold text-white shadow-md">K</div>
+      <main className="flex flex-1 items-center justify-center px-4 py-8">
+        <div className="pop-in w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-xl sm:p-8">
+          <div className="mb-5 text-center">
+            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-xl font-bold text-white shadow-sm">K</div>
             <h1 className="text-2xl font-bold text-gray-900">Kalyani Embroidery</h1>
             <p className="mt-1 text-sm text-gray-500">Bill & Order Management Portal</p>
           </div>
@@ -1371,7 +1434,7 @@ function TeamManagementView({ request, currentUserId, theme }) {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-xl font-bold">Team & Business Roles</h1>
           <p className="text-xs opacity-65">Manage employees, admins, designations, and access permissions.</p>
@@ -1659,7 +1722,7 @@ function SettingsView({
       <div className={`rounded-2xl border p-6 shadow-xs lg:col-span-9 ${cardBg}`}>
         {tab === 'personal' && (
           <div>
-            <div className="mb-6 flex flex-wrap items-center gap-4">
+            <div className="mb-3 flex flex-wrap items-center gap-4">
               <div className="relative">
                 <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border-2 border-violet-200 bg-violet-100 text-2xl font-bold text-violet-700">
                   {avatarUrl ? (
@@ -1747,9 +1810,9 @@ function SettingsView({
 
         {tab === 'security' && (
           <div>
-            <h2 className="mb-6 text-xl font-bold">Password & Security</h2>
-            <div className="space-y-6">
-              <div className={`flex flex-wrap items-center justify-between gap-4 border-b pb-5 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
+            <h2 className="mb-4 text-lg font-bold">Password & Security</h2>
+            <div className="space-y-4">
+              <div className={`flex flex-wrap items-center justify-between gap-4 border-b pb-4 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
                 <div>
                   <h3 className="text-sm font-bold">Change Password</h3>
                   <p className="mt-0.5 text-xs opacity-65">Update your password frequently to stay secure</p>
@@ -1782,55 +1845,46 @@ function SettingsView({
 
         {tab === 'notifications' && (
           <div>
-            <h2 className="mb-4 text-xl font-bold">Notification & Alerts (Last 24h)</h2>
-            {workActivity.length === 0 ? (
-              <p className="py-8 text-center text-sm opacity-60">No activity recorded in the last 24 hours.</p>
-            ) : (
-              <div className={`divide-y rounded-xl border ${isDark ? 'divide-gray-800 border-gray-800' : 'divide-gray-100 border-gray-100'}`}>
-                {workActivity.map((act) => (
-                  <div key={act.id} className="px-4 py-3">
-                    <p className="text-sm">{describeWorkActivity(act)}</p>
-                    <p className="mt-0.5 text-xs opacity-55">{new Date(act.created_at).toLocaleString()}</p>
-                  </div>
-                ))}
-              </div>
-            )}
+            <h2 className="mb-4 text-lg font-bold">Notification & Alerts</h2>
+            <p className="text-xs opacity-65 mb-4">Email notifications and automated customer WhatsApp updates.</p>
+            <div className="rounded-xl border border-gray-200 bg-gray-50 p-5 text-center">
+              <p className="text-sm font-medium">All notifications are fully active.</p>
+            </div>
           </div>
         )}
 
         {tab === 'config' && (
-          <div className="space-y-6">
-            <h2 className="text-xl font-bold">Configurations</h2>
-            <div className={`flex flex-wrap items-center justify-between gap-4 border-b pb-5 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
+          <div>
+            <h2 className="mb-4 text-lg font-bold">Configurations</h2>
+            <div className="space-y-4">
               <div>
-                <h3 className="text-sm font-bold">Appearance Theme</h3>
-                <p className="mt-0.5 text-xs opacity-65">Switch between Light Mode and Dark Mode</p>
-              </div>
-              <button
-                type="button"
-                onClick={toggleTheme}
-                className={`inline-flex items-center gap-2 rounded-lg border px-4 py-2 text-xs font-semibold ${isDark ? 'border-gray-700 hover:bg-white/5' : 'border-gray-300 hover:bg-gray-50'}`}
-              >
-                {theme === 'light' ? <><IconMoon /> Switch to Dark</> : <><IconSun /> Switch to Light</>}
-              </button>
-            </div>
-
-            <div>
-              <h3 className="text-sm font-bold">Customer Bill Tracking Link</h3>
-              <p className="mt-0.5 text-xs opacity-65">WhatsApp messages automatically send a direct auto-open link with each bill's Bill No and Unique Code.</p>
-              <div className="mt-3 flex flex-wrap gap-2">
-                <input type="text" readOnly value={trackPortalUrl} className="ref-input flex-1 font-mono text-xs" />
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText(trackPortalUrl).then(() => {
+                <h3 className="text-sm font-semibold">Customer Tracking Portal</h3>
+                <p className="mt-1 text-xs opacity-65">Share this link with customers so they can view bill status and pay online via UPI QR.</p>
+                <div className="mt-2.5 flex items-center gap-2">
+                  <input type="text" readOnly value={trackPortalUrl} className="ref-input font-mono text-xs" />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      navigator.clipboard.writeText(trackPortalUrl);
                       setCopiedTrackLink(true);
                       setTimeout(() => setCopiedTrackLink(false), 2000);
-                    }).catch(() => {});
-                  }}
-                  className="rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
+                    }}
+                    className="rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-violet-700 whitespace-nowrap"
+                  >
+                    {copiedTrackLink ? '✓ Copied!' : 'Copy Portal Link'}
+                  </button>
+                </div>
+              </div>
+              <div className="pt-2">
+                <h3 className="text-sm font-semibold">Theme Mode</h3>
+                <p className="mt-1 text-xs opacity-65">Switch between light and dark appearance.</p>
+                <button
+                  type="button"
+                  onClick={toggleTheme}
+                  className="mt-2.5 inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold shadow-xs hover:bg-gray-50"
                 >
-                  {copiedTrackLink ? 'Copied ✓' : 'Copy Link'}
+                  {isDark ? <IconSun /> : <IconMoon />}
+                  <span>{isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}</span>
                 </button>
               </div>
             </div>
@@ -1839,16 +1893,16 @@ function SettingsView({
 
         {tab === 'shortcuts' && (
           <div>
-            <h2 className="mb-4 text-xl font-bold">Keyboard Shortcuts</h2>
-            <div className={`divide-y rounded-xl border text-sm ${isDark ? 'divide-gray-800 border-gray-800' : 'divide-gray-100 border-gray-100'}`}>
+            <h2 className="mb-4 text-lg font-bold">Keyboard Shortcuts</h2>
+            <div className="space-y-2">
               {[
-                { key: 'Ctrl + K', desc: 'Focus global bill search bar' },
-                { key: 'Alt + N', desc: 'Open "Create New Bill" form' },
-                { key: 'Esc', desc: 'Close open modal or dropdown' },
+                { key: 'Ctrl + N', desc: 'Create New Bill' },
+                { key: 'Ctrl + F', desc: 'Search Bills & Customers' },
+                { key: 'Esc', desc: 'Close Modals & Dialogs' },
               ].map((s) => (
-                <div key={s.key} className="flex items-center justify-between px-4 py-3">
-                  <span className="opacity-80">{s.desc}</span>
-                  <kbd className={`rounded-md border px-2 py-0.5 font-mono text-xs font-semibold ${isDark ? 'border-gray-700 bg-gray-800' : 'border-gray-200 bg-gray-100'}`}>{s.key}</kbd>
+                <div key={s.key} className="flex items-center justify-between rounded-xl border border-gray-200 bg-white p-3 text-xs">
+                  <span className="font-semibold text-gray-700">{s.desc}</span>
+                  <span className="rounded-md border bg-gray-50 px-2 py-1 font-mono font-bold text-gray-900">{s.key}</span>
                 </div>
               ))}
             </div>
@@ -2102,7 +2156,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   // Visibility-aware polling
   useEffect(() => {
     loadBills();
-    const t = setInterval(() => { if (!document.hidden) loadBills(); }, 45000);
+    const t = setInterval(() => { if (!document.hidden) loadBills(); }, 6000);
     const onVis = () => { if (!document.hidden) loadBills(); };
     document.addEventListener('visibilitychange', onVis);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
@@ -2290,7 +2344,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     setPaymentBill(bill);
     setPayAmountInput(String(Math.max(0, Number(bill.pending) || 0)));
     setPayMethodInput('UPI');
-    setPayRefInput('');
+    setPayRefInput(bill.last_payment_method === 'UTR_PENDING' ? (bill.last_payment_ref || '') : '');
     setPaymentError('');
   };
 
@@ -2498,6 +2552,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       case 'work_completed': return `${activity.actor_name} marked job complete for ${activity.target_worker_name} — ${billLabel}.`;
       case 'ready_whatsapp_sent': return `${activity.actor_name} sent Order Ready WhatsApp — ${activity.customer_name} (${activity.target_worker_name}).`;
       case 'payment_recorded': return `${activity.actor_name} recorded payment ${activity.target_worker_name} for ${activity.customer_name} · Bill #${activity.bill_no}.`;
+      case 'utr_submitted': return `${activity.actor_name} submitted ${activity.target_worker_name} for Bill #${activity.bill_no} — verify in bank/UPI app.`;
       case 'work_assigned': return `${activity.actor_name} reassigned job to ${activity.target_worker_name} — ${billLabel}.`;
       case 'work_change_requested': return `${activity.actor_name} requested reassignment to ${activity.target_worker_name} — ${billLabel}.`;
       case 'work_change_accepted': return `${activity.actor_name} accepted reassignment to ${activity.target_worker_name} — ${billLabel}.`;
@@ -2612,18 +2667,18 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   return (
     <div className={`flex min-h-screen flex-col ${isDark ? 'is-dark bg-[#111521] text-gray-100' : 'bg-[#f8f9fc] text-gray-900'}`}>
       {/* Top Refrens-style Purple Navbar */}
-      <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-3 bg-gradient-to-r from-[#6d28d9] via-[#7c3aed] to-[#6366f1] px-3 text-white shadow-sm sm:px-5">
+      <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-3 bg-gray-900 px-3 text-white shadow-sm sm:px-5">
         <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
             aria-label="Toggle navigation"
-            className="rounded-lg p-1.5 hover:bg-white/15 md:hidden"
+            className="rounded-lg p-1.5 hover:bg-white/10 md:hidden"
           >
             ☰
           </button>
           <button type="button" onClick={() => setActiveNav('bills')} className="flex items-center gap-2 text-left">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/20 text-sm font-extrabold">K</span>
+            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-sm font-extrabold">K</span>
             <span className="hidden text-base font-bold tracking-tight sm:inline">Kalyani Embroidery</span>
           </button>
         </div>
@@ -2805,10 +2860,10 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
           {activeNav === 'bills' && (
             <div className="space-y-5">
-              {/* Top Row: Title + "+ Create New" pink button (Refrens style) */}
-              <div className="flex flex-wrap items-center justify-between gap-3">
+              {/* Top Row: Title + "+ Create New" button */}
+              <div className="flex flex-wrap items-center justify-between gap-4">
                 <div>
-                  <h1 className="text-xl font-bold">Bills & Orders</h1>
+                  <h1 className="text-lg font-bold">Bills & Orders</h1>
                   <div className="mt-2.5 flex items-center gap-3 overflow-x-auto border-b border-gray-200/70 pb-0.5 text-xs whitespace-nowrap sm:gap-5 sm:text-sm">
                     {[
                       { id: 'all', label: `All (${bills.length})` },
@@ -3003,7 +3058,19 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                                   </button>
                                 )}
                                 {Number(bill.pending) > 0 ? (
-                                  <button type="button" onClick={() => openPaymentModal(bill)} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100">💳 Pay / UPI</button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openPaymentModal(bill)}
+                                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
+                                      bill.last_payment_method === 'UTR_PENDING'
+                                        ? 'animate-pulse border-amber-400 bg-amber-100 text-amber-900 hover:bg-amber-200'
+                                        : 'border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100'
+                                    }`}
+                                  >
+                                    {bill.last_payment_method === 'UTR_PENDING'
+                                      ? `⏳ Verify UTR (${bill.last_payment_ref})`
+                                      : '💳 Pay / UPI'}
+                                  </button>
                                 ) : (
                                   <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">✓ All Paid</span>
                                 )}
@@ -3039,7 +3106,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             <div className="space-y-4">
               <div className="flex items-center justify-between">
                 <div>
-                  <h1 className="text-xl font-bold">📊 কাজের হিসাব (Daily Work Summary)</h1>
+                  <h1 className="text-lg font-bold">📊 কাজের হিসাব (Daily Work Summary)</h1>
                   <p className="text-xs opacity-65">IST date-wise completed job count by staff.</p>
                 </div>
                 <button type="button" onClick={loadWorkStats} className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-semibold hover:bg-gray-100">↻ Refresh</button>
@@ -3047,9 +3114,9 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
               {workStatsError && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{workStatsError}</div>}
               <div className={`overflow-hidden rounded-2xl border ${cardBg}`}>
                 {loadingWorkStats ? (
-                  <p className="p-8 text-center text-sm opacity-65">Loading summary…</p>
+                  <p className="p-6 sm:p-8 text-center text-sm opacity-65">Loading summary…</p>
                 ) : workStats.length === 0 ? (
-                  <p className="p-8 text-center text-sm opacity-65">No completed jobs yet.</p>
+                  <p className="p-6 sm:p-8 text-center text-sm opacity-65">No completed jobs yet.</p>
                 ) : (
                   <table className="w-full text-left text-sm">
                     <thead className={isDark ? 'bg-gray-900/70 text-gray-300' : 'bg-gray-50 text-gray-600'}>
@@ -3487,7 +3554,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           <div className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
             <h2 className="text-lg font-bold">Employee Change Request</h2>
             <p className="mt-2 text-sm">{activeWorkChangeRequest.requester_name} wants to assign <strong>{activeWorkChangeRequest.customer_name} (Bill #{activeWorkChangeRequest.billNo})</strong> to <strong>{activeWorkChangeRequest.target_name}</strong>.</p>
-            <div className="mt-5 flex justify-end gap-2">
+            <div className="mt-5 flex justify-end gap-3">
               <button type="button" onClick={() => respondToWorkChange(activeWorkChangeRequest, false)} className="rounded-xl border px-4 py-2 text-sm font-semibold">Reject</button>
               <button type="button" onClick={() => respondToWorkChange(activeWorkChangeRequest, true)} className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Accept</button>
             </div>
@@ -3507,7 +3574,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 <input type="date" min={tomorrowDateValue} value={deliveryReminderDate} onChange={(e) => setDeliveryReminderDate(e.target.value)} className="ref-input" />
               </div>
             )}
-            <div className="mt-5 flex flex-wrap gap-2">
+            <div className="mt-5 flex flex-wrap gap-3">
               <button type="button" onClick={() => acceptDeliveryAlert(activeDeliveryAlert)} disabled={acceptingDeliveryAlert} className="flex-1 rounded-xl bg-violet-600 py-2 text-xs font-semibold text-white">Accept</button>
               {showReminderReschedule ? (
                 <button type="button" onClick={() => scheduleDeliveryReminder(activeDeliveryAlert)} className="flex-1 rounded-xl bg-amber-500 py-2 text-xs font-semibold text-white">Save Date</button>
