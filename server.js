@@ -1,11 +1,5 @@
 'use strict';
 
-/*
- * Kalyani Embroidery - Bill Management API
- *
- * Secrets are read only from environment variables. Nothing secret is ever
- * sent to the browser. See .env.example for the full list.
- */
 
 const path = require('path');
 const crypto = require('crypto');
@@ -25,7 +19,7 @@ function requiredSecret(name, minLength) {
   return value;
 }
 
-// Used for HMAC of email OTPs and internal signing. Keep it stable.
+
 const APP_SECRET = requiredSecret('APP_SECRET', 32);
 
 const MINUTE = 60 * 1000;
@@ -131,7 +125,7 @@ const ACTIVITY_COLUMNS = [
   ['target_worker_name', "TEXT DEFAULT ''"],
 ];
 
-let DUMMY_HASH = null; // used to equalise timing for unknown user IDs
+let DUMMY_HASH = null; 
 
 async function initDb() {
   await dbRun(`CREATE TABLE IF NOT EXISTS users (
@@ -242,7 +236,7 @@ async function normalizeLegacyUserIds() {
   }
 }
 
-// Older versions could store plaintext passwords. Hash them in place so the DB holds no plaintext.
+
 async function migrateLegacyPasswords() {
   const rows = await dbAll('SELECT user_id, password FROM users');
   for (const row of rows) {
@@ -254,7 +248,7 @@ async function migrateLegacyPasswords() {
   }
 }
 
-// Seeds the first admin only when the users table is empty. Deleting an account never re-creates it.
+
 async function seedInitialAdmin() {
   const count = Number((await dbGet('SELECT COUNT(*) AS n FROM users')).n);
   if (count > 0) return;
