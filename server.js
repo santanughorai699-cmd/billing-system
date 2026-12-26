@@ -291,8 +291,17 @@ async function initDb() {
   `);
 
   const sessionCols = new Set((await dbAll('PRAGMA table_info(sessions)')).map((c) => c.name));
-  if (!sessionCols.has('last_seen')) {
-    await dbRun('ALTER TABLE sessions ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0');
+  const missingSessionCols = [
+    ['role', "TEXT NOT NULL DEFAULT ''"],
+    ['name', "TEXT NOT NULL DEFAULT ''"],
+    ['created_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['expires_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['last_seen', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  for (const [col, def] of missingSessionCols) {
+    if (!sessionCols.has(col)) {
+      await dbRun(`ALTER TABLE sessions ADD COLUMN ${col} ${def}`);
+    }
   }
 
   const userCols = new Set((await dbAll('PRAGMA table_info(users)')).map((c) => c.name));
