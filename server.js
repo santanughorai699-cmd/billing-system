@@ -62,7 +62,27 @@ const SMTP_PASS = process.env.SMTP_PASS || '';
 const SMTP_FROM = (process.env.SMTP_FROM || SMTP_USER).trim();
 const UPI_ID = (process.env.UPI_ID || '').trim();
 const UPI_MERCHANT_NAME = (process.env.UPI_MERCHANT_NAME || 'Kalyani Embroidery').trim();
+const RAZORPAY_KEY_ID = (process.env.RAZORPAY_KEY_ID || '').trim();
+const RAZORPAY_KEY_SECRET = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+const RAZORPAY_ENABLED = Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET);
 const MAIL_ENABLED = Boolean(RESEND_API_KEY || (SMTP_HOST && SMTP_USER && SMTP_PASS));
+
+let razorpayClient = null;
+function getRazorpay() {
+  if (!RAZORPAY_ENABLED) return null;
+  if (!razorpayClient) {
+    const Razorpay = require('razorpay');
+    razorpayClient = new Razorpay({
+      key_id: RAZORPAY_KEY_ID,
+      key_secret: RAZORPAY_KEY_SECRET,
+    });
+  }
+  return razorpayClient;
+}
+
+if (!RAZORPAY_ENABLED) {
+  console.warn('[WARN] Razorpay is not configured (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) — online checkout disabled');
+}
 
 let mailer = null;
 function getMailer() {
@@ -664,6 +684,7 @@ function toPublicTrackPayload(row) {
     work_completed_at: row.work_completed_at || '',
     upi_id: UPI_ID,
     merchant_name: UPI_MERCHANT_NAME,
+    razorpay_enabled: RAZORPAY_ENABLED,
     last_payment_method: row.last_payment_method || '',
     last_payment_ref: row.last_payment_ref || '',
     last_payment_at: row.last_payment_at || '',
@@ -756,6 +777,167 @@ app.post('/api/public/submit-utr', ah(async (req, res) => {
     utr,
     message: 'UTR জমা হয়েছে। দোকান থেকে পেমেন্ট যাচাই করার পর স্ট্যাটাস Payment Done দেখাবে।',
   });
+}));
+
+// --- Public Customer Razorpay Checkout (Create Order & Verify) ---
+app.post('/api/public/razorpay/create-order', ah(async (req, res) => {
+  const ip = clientIp(req);
+  const ipKey = `pub-track:${ip}`;
+  const locked = await lockedForMs(ipKey);
+  if (locked) return sendTooMany(res, locked);
+
+  const rzp = getRazorpay();
+  if (!rzp) {
+    return res.status(503).json({ detail: 'Online payment is not configured yet.' });
+  }
+
+  const billNo = cleanBillNo(req.body.billNo);
+  const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  if (!billNo || !/^[A-Z0-9]{4,12}$/.test(code)) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Invalid Bill Number or Unique Code.' });
+  }
+
+  const bill = await dbGet(
+    'SELECT * FROM bills WHERE LOWER(TRIM(billNo)) = LOWER(?) AND UPPER(TRIM(tracking_code)) = ?',
+    [billNo, code]
+  );
+  if (!bill) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(404).json({ detail: 'Bill not found.' });
+  }
+
+  const pendingNow = Math.max(0, Number(bill.pending) || 0);
+  if (pendingNow <= 0) {
+    return res.status(400).json({ detail: 'This bill is already fully paid.' });
+  }
+
+  const amountPaise = Math.round(pendingNow * 100);
+  if (amountPaise < 100) {
+    return res.status(400).json({ detail: 'Minimum online payment amount is ₹1.' });
+  }
+
+  const order = await rzp.orders.create({
+    amount: amountPaise,
+    currency: 'INR',
+    receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
+    notes: {
+      bill_id: String(bill.id),
+      bill_no: String(bill.billNo),
+    },
+  });
+
+  await clearFailures(ipKey);
+  res.json({
+    order_id: order.id,
+    amount: order.amount,
+    currency: order.currency,
+    key_id: RAZORPAY_KEY_ID,
+    billNo: bill.billNo,
+    name: bill.name,
+    phone: bill.phone,
+    merchant_name: UPI_MERCHANT_NAME,
+  });
+}));
+
+app.post('/api/public/razorpay/verify', ah(async (req, res) => {
+  const ip = clientIp(req);
+  const ipKey = `pub-track:${ip}`;
+  const locked = await lockedForMs(ipKey);
+  if (locked) return sendTooMany(res, locked);
+
+  const rzp = getRazorpay();
+  if (!rzp) {
+    return res.status(503).json({ detail: 'Online payment is not configured yet.' });
+  }
+
+  const billNo = cleanBillNo(req.body.billNo);
+  const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const orderId = String(req.body.razorpay_order_id ?? '').trim();
+  const paymentId = String(req.body.razorpay_payment_id ?? '').trim();
+  const signature = String(req.body.razorpay_signature ?? '').trim();
+
+  if (!billNo || !/^[A-Z0-9]{4,12}$/.test(code) || !orderId || !paymentId || !signature) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Missing required payment verification fields.' });
+  }
+
+  const bill = await dbGet(
+    'SELECT * FROM bills WHERE LOWER(TRIM(billNo)) = LOWER(?) AND UPPER(TRIM(tracking_code)) = ?',
+    [billNo, code]
+  );
+  if (!bill) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(404).json({ detail: 'Bill not found.' });
+  }
+
+  const expectedSig = crypto
+    .createHmac('sha256', RAZORPAY_KEY_SECRET)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Payment signature verification failed.' });
+  }
+
+  // Idempotent: if this payment ID was already recorded on this bill, return current state
+  if (bill.last_payment_ref === paymentId) {
+    await clearFailures(ipKey);
+    return res.json(toPublicTrackPayload(bill));
+  }
+
+  // Fetch order from Razorpay to verify bill binding and exact paid amount
+  const rzpOrder = await rzp.orders.fetch(orderId);
+  if (!rzpOrder || String(rzpOrder.notes?.bill_id || '') !== String(bill.id)) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Payment order does not match this bill.' });
+  }
+
+  const paidAmount = Math.round(Number(rzpOrder.amount) || 0) / 100;
+  if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
+    return res.status(400).json({ detail: 'Invalid payment amount.' });
+  }
+
+  const amount = Number(bill.amount) || 0;
+  const currentDown = Number(bill.down) || 0;
+  const newDown = Math.min(amount, Math.round((currentDown + paidAmount) * 100) / 100);
+  const newPending = Math.max(0, Math.round((amount - newDown) * 100) / 100);
+  const nowIso = new Date().toISOString();
+
+  const upd = await dbRun(
+    `UPDATE bills
+     SET down = ?, pending = ?, last_payment_method = ?, last_payment_ref = ?, last_payment_at = ?
+     WHERE id = ? AND down = ?`,
+    [newDown, newPending, 'Razorpay', paymentId, nowIso, Number(bill.id), currentDown]
+  );
+
+  if (Number(upd.rowsAffected) === 0) {
+    const latest = await dbGet('SELECT * FROM bills WHERE id = ?', [Number(bill.id)]);
+    if (latest && latest.last_payment_ref === paymentId) {
+      await clearFailures(ipKey);
+      return res.json(toPublicTrackPayload(latest));
+    }
+    return res.status(409).json({ detail: 'This bill was updated concurrently. Please refresh status.' });
+  }
+
+  await logWorkActivity({
+    billId: Number(bill.id),
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: 'payment_recorded',
+    actorId: 'customer',
+    actorName: bill.name,
+    targetWorkerId: '',
+    targetWorkerName: `₹${paidAmount} (Razorpay · ${paymentId})${newPending === 0 ? ' — FULL PAID' : ''}`,
+  });
+
+  await clearFailures(ipKey);
+  const updated = await dbGet('SELECT * FROM bills WHERE id = ?', [Number(bill.id)]);
+  res.json(toPublicTrackPayload(updated));
 }));
 
 // --- Auth (Supports BOTH Username / User ID and Email) ---
@@ -1989,7 +2171,7 @@ app.delete('/api/bills/:id', requireAuth, requireOwner, ah(async (req, res) => {
 
 app.get('/api/health', ah(async (_req, res) => {
   await dbGet('SELECT 1');
-  res.json({ status: 'ok', mailConfigured: MAIL_ENABLED });
+  res.json({ status: 'ok', mailConfigured: MAIL_ENABLED, razorpayConfigured: RAZORPAY_ENABLED });
 }));
 
 const indexHtml = path.join(__dirname, 'index.html');
