@@ -833,7 +833,7 @@ if (!rzp) {
     res.json({
       orderId: order.id,
       amount: order.amount,
-      keyId: RAZORPAY_KEY_ID,
+      keyId: process.env.RAZORPAY_KEY_ID || '',
       billNo: bill.billNo,
       name: bill.name,
       phone: bill.phone,
