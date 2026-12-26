@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
 <meta name="robots" content="noindex,nofollow" />
 <meta name="referrer" content="no-referrer" />
 <title>Kalyani Embroidery — Bill Management System</title>
@@ -18,7 +18,7 @@ window.__showBootError = function(msg) {
       '<div style="max-width:460px;width:100%;background:#fff;border:1px solid #fecaca;border-radius:16px;padding:24px;box-shadow:0 10px 25px rgba(0,0,0,0.08);">' +
         '<h2 style="margin:0 0 8px;font-size:18px;font-weight:700;color:#b91c1c;">Page Load Issue</h2>' +
         '<p style="margin:0 0 14px;font-size:13px;color:#4b5563;line-height:1.5;">' + String(msg || 'Failed to load application scripts.') + '</p>' +
-        '<button onclick="localStorage.removeItem(\'bbs_token\');localStorage.removeItem(\'bbs_user\');location.reload();" style="background:#7c3aed;color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;font-weight:600;cursor:pointer;">Reset Session & Reload</button>' +
+        '<button onclick="fetch(\'/api/logout\',{method:\'POST\',credentials:\'same-origin\'}).finally(function(){location.reload();});" style="background:#7c3aed;color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;font-weight:600;cursor:pointer;">Reset Session & Reload</button>' +
       '</div>' +
     '</div>';
 };
@@ -46,6 +46,18 @@ body {
   color: #111827;
   font-family: 'Inter', 'Hind Siliguri', system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
+}
+
+/* Mobile status bar / notch / gesture bar safe area */
+.safe-top-header {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+.safe-bottom {
+  padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
+}
+.safe-x {
+  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
+  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
 }
 
 @keyframes pop-in {
@@ -136,8 +148,20 @@ const ITEM_OPTIONS = ['Blouse', 'Churider', 'Pant', 'Lehenga', 'Sari'];
 const LEGACY_COMBINED_MEASUREMENT = 'পিছনে (কছ)';
 const MEASUREMENT_FIELDS = ['ঝুল', 'ছাতি', 'পে', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'সামনে', 'পিছনে', 'কছ'];
 
-async function api(path, { method = 'GET', body, token } = {}) {
-  const headers = {};
+const REQUEST_TIMEOUT_MS = 15000; // Render's free tier can take a while to wake up
+const DEFAULT_PAGE = 50;
+const MAX_PAGE = 200;
+
+// One key per logical action, sent as Idempotency-Key so a retried or double-tapped
+// request is applied only once on the server.
+const newIdempotencyKey = () => {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+};
+
+async function api(path, { method = 'GET', body, token, headers: extraHeaders, wantHeaders = false } = {}) {
+  const headers = { ...(extraHeaders || {}) };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers['Authorization'] = 'Bearer ' + token;
 
@@ -146,9 +170,14 @@ async function api(path, { method = 'GET', body, token } = {}) {
     res = await fetch(`${apiBase}${path}`, {
       method,
       headers,
+      credentials: 'same-origin',
       body: body !== undefined ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
   } catch (err) {
+    if (err.name === 'TimeoutError') {
+      throw new Error('The server took too long to respond. Check your connection and try again.');
+    }
     if (err instanceof TypeError) {
       const launchHint = window.location.protocol === 'file:'
         ? 'Start it with `npm run dev`.'
@@ -167,7 +196,7 @@ async function api(path, { method = 'GET', body, token } = {}) {
     err.status = res.status;
     throw err;
   }
-  return data;
+  return wantHeaders ? { data, headers: res.headers } : data;
 }
 
 const validateName = (name) => /^[a-zA-Z\s]{1,80}$/.test(name.trim());
@@ -575,7 +604,7 @@ function DisclaimerFooter({ theme }) {
   const [open, setOpen] = useState(false);
   const isDark = theme === 'dark';
   return (
-    <footer className={`mt-auto border-t px-6 py-4 text-center text-xs ${isDark ? 'border-gray-800 bg-[#141824] text-gray-400' : 'border-gray-200 bg-white text-gray-500'}`}>
+    <footer className={`safe-bottom mt-auto border-t px-6 pt-4 text-center text-xs ${isDark ? 'border-gray-800 bg-[#141824] text-gray-400' : 'border-gray-200 bg-white text-gray-500'}`}>
       <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
         <span><strong>© 2026 Kalyani Embroidery</strong></span>
         <span>|</span>
@@ -708,8 +737,8 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
 
   return (
     <div className="ref-auth-bg flex min-h-screen flex-col">
-      <header className="bg-gray-900 px-4 py-3.5 text-white shadow-sm">
-        <div className="mx-auto flex max-w-4xl items-center justify-between">
+      <header className="safe-top-header safe-x bg-gray-900 text-white shadow-sm">
+        <div className="mx-auto flex max-w-4xl items-center justify-between py-3.5">
           <div className="flex items-center gap-2.5">
             <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 font-bold">K</div>
             <div>
@@ -1654,7 +1683,6 @@ function SettingsView({
         method: 'PUT',
         body: { currentPassword: pwForm.currentPassword, newPassword: pwForm.newPassword },
       });
-      if (res.token) onTokenRefreshed(res.token);
       setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
       setPwMsg({ err: '', ok: res.message || 'Password changed successfully.' });
       setTimeout(() => setShowChangePwModal(false), 1200);
@@ -1962,8 +1990,9 @@ function SettingsView({
 
 /* ---------------- Main Billing Dashboard (Refrens SaaS Layout) ---------------- */
 function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onOpenTrack }) {
-  const { token, user } = session;
-  const isAdmin = user.role === 'admin';
+  const { user } = session;
+  const isAdmin = user.role === 'admin' || user.role === 'owner';
+  const isOwner = user.role === 'owner';
 
   const [activeNav, setActiveNav] = useState('bills'); // 'bills' | 'team' | 'stats' | 'settings'
   const [billTab, setBillTab] = useState('all'); // 'all' | 'received' | 'in_progress' | 'completed' | 'due'
@@ -1973,8 +2002,24 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [bills, setBills] = useState([]);
+  const [billsTotal, setBillsTotal] = useState(0);
+  const [billsLoading, setBillsLoading] = useState(true);
+  const [loadingMoreBills, setLoadingMoreBills] = useState(false);
+  const [summary, setSummary] = useState(null);
+  const [alertBills, setAlertBills] = useState([]);
   const [error, setError] = useState('');
-  const [searchTerm, setSearch] = useState('');
+  const [searchInput, setSearch] = useState('');    // what the user is typing
+  const [searchTerm, setSearchTerm] = useState(''); // debounced copy used for queries
+  const mutationsInFlight = useRef(0);
+  const lastMutationAt = useRef(0);
+  const billsCountRef = useRef(0);
+  const paymentKeyRef = useRef(null);
+  const billCreateKeyRef = useRef(null);
+  // #2 Debounce: the list only re-queries 300ms after the user stops typing.
+  useEffect(() => {
+    const t = setTimeout(() => setSearchTerm(searchInput.trim()), 300);
+    return () => clearTimeout(t);
+  }, [searchInput]);
   const [theme, setTheme] = useState(() => localStorage.getItem(THEME_KEY) || 'light');
   const [todayDate, setTodayDate] = useState(() => getLocalDateKey());
 
@@ -2025,8 +2070,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [paymentBill, setPaymentBill] = useState(null);
   const [payAmountInput, setPayAmountInput] = useState('');
   const [payMethodInput, setPayMethodInput] = useState('UPI');
-  const [payRefInput, setPayRefInput] = useState('');
-  const [payUpiOverride, setPayUpiOverride] = useState(() => localStorage.getItem('bbs_shop_upi_id') || '');
   const [recordingPayment, setRecordingPayment] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [paymentDoneAlert, setPaymentDoneAlert] = useState(null);
@@ -2037,7 +2080,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [savingWorkTracking, setSavingWorkTracking] = useState(false);
   const [workEditMode, setWorkEditMode] = useState(false);
   const [workEditEmployee, setWorkEditEmployee] = useState('');
-  const [workCompleteEmployee, setWorkCompleteEmployee] = useState('');
   const [workStartEmployee, setWorkStartEmployee] = useState('');
 
   const [pendingWorkRequests, setPendingWorkRequests] = useState([]);
@@ -2060,9 +2102,9 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   };
 
   const request = useCallback(async (path, options = {}) => {
-    try { return await api(path, { ...options, token }); }
+    try { return await api(path, options); }
     catch (err) { if (err.status === 401) onLogout(); throw err; }
-  }, [token, onLogout]);
+  }, [onLogout]);
 
   const toggleTheme = () => {
     const next = theme === 'light' ? 'dark' : 'light';
@@ -2109,17 +2151,77 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     if (!measurementBill) return;
     setWorkEditMode(false);
     setWorkEditEmployee(measurementBill.work_completed_by || '');
-    setWorkCompleteEmployee(measurementBill.assigned_to || '');
     setWorkStartEmployee(measurementBill.assigned_to || '');
     setWorkTrackingError('');
     setWorkTrackingNotice('');
     request('/api/workers').then(setEmployeeUsers).catch(() => {});
   }, [measurementBill?.id, request]);
 
-  const loadBills = useCallback(async () => {
-    try { setBills(await request('/api/bills')); setError(''); }
+  // ---- Bills: server-side search, filters and paging (#5) ----
+  billsCountRef.current = bills.length;
+  const billFilterParams = new URLSearchParams();
+  if (searchTerm) billFilterParams.set('q', searchTerm);
+  if (billTab !== 'all') billFilterParams.set('stage', billTab);
+  if (filterItem) billFilterParams.set('item', filterItem);
+  if (filterWorker) billFilterParams.set('worker', filterWorker);
+  const billFilterQs = billFilterParams.toString();
+
+  // Mutations mark the list as "changing" so polling does not overwrite optimistic rows.
+  const beginMutation = () => { mutationsInFlight.current += 1; lastMutationAt.current = Date.now(); };
+  const endMutation = () => {
+    mutationsInFlight.current = Math.max(0, mutationsInFlight.current - 1);
+    lastMutationAt.current = Date.now();
+  };
+
+  const fetchBillPage = useCallback(
+    (offset, limit) =>
+      request(`/api/bills?${billFilterQs ? `${billFilterQs}&` : ''}limit=${limit}&offset=${offset}`, { wantHeaders: true }),
+    [request, billFilterQs]
+  );
+
+  // First page for the current filters. While polling, refresh as many rows as are already on screen.
+  const loadBills = useCallback(async ({ polling = false } = {}) => {
+    if (polling && mutationsInFlight.current > 0) return;
+    const startedAt = Date.now();
+    const limit = polling ? Math.min(MAX_PAGE, Math.max(DEFAULT_PAGE, billsCountRef.current)) : DEFAULT_PAGE;
+    try {
+      const { data, headers } = await fetchBillPage(0, limit);
+      if (lastMutationAt.current > startedAt) return; // a change happened while this was in flight
+      setBills(data);
+      setBillsTotal(Number(headers.get('X-Total-Count')) || 0);
+      setError('');
+    } catch (err) {
+      if (err.status !== 401) setError(err.message);
+    } finally {
+      setBillsLoading(false);
+    }
+  }, [fetchBillPage]);
+
+  const loadSummary = useCallback(async () => {
+    try { setSummary(await request(`/api/bills/summary?${billFilterQs}`)); }
     catch (err) { if (err.status !== 401) setError(err.message); }
-  }, [request]);
+  }, [request, billFilterQs]);
+
+  const loadAlerts = useCallback(async () => {
+    try { setAlertBills(await request(`/api/bills/delivery-alerts?today=${todayDate}`)); }
+    catch (err) { if (err.status !== 401) setDeliveryAlertError(err.message); }
+  }, [request, todayDate]);
+
+  const loadMoreBills = async () => {
+    if (loadingMoreBills || bills.length >= billsTotal) return;
+    setLoadingMoreBills(true);
+    try {
+      const { data } = await fetchBillPage(bills.length, DEFAULT_PAGE);
+      setBills((prev) => {
+        const seen = new Set(prev.map((b) => b.id));
+        return [...prev, ...data.filter((b) => !seen.has(b.id))];
+      });
+    } catch (err) {
+      if (err.status !== 401) setError(err.message);
+    } finally {
+      setLoadingMoreBills(false);
+    }
+  };
 
   const loadWorkActivity = useCallback(async () => {
     try {
@@ -2153,14 +2255,28 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     if (activeNav === 'stats') loadWorkStats();
   }, [activeNav, loadWorkStats]);
 
-  // Visibility-aware polling
+  // Any search or filter change starts again from page one.
   useEffect(() => {
+    setBillsLoading(true);
     loadBills();
-    const t = setInterval(() => { if (!document.hidden) loadBills(); }, 6000);
-    const onVis = () => { if (!document.hidden) loadBills(); };
+    loadSummary();
+  }, [loadBills, loadSummary]);
+
+  useEffect(() => { loadAlerts(); }, [loadAlerts]);
+
+  // Visibility-aware polling: refreshes the rows on screen, the totals and the alerts.
+  useEffect(() => {
+    const tick = () => {
+      if (document.hidden) return;
+      loadBills({ polling: true });
+      loadSummary();
+      loadAlerts();
+    };
+    const t = setInterval(tick, 6000);
+    const onVis = () => { if (!document.hidden) tick(); };
     document.addEventListener('visibilitychange', onVis);
     return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
-  }, [loadBills]);
+  }, [loadBills, loadSummary, loadAlerts]);
 
   useEffect(() => {
     loadWorkActivity();
@@ -2196,10 +2312,11 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     setSelectedItemOptions([]);
     setShowItemOptions(false);
     setShowMeasurementOptions(false);
-    const nextBillNumber = bills.reduce((highest, bill) => {
+    const loadedMax = bills.reduce((highest, bill) => {
       const bn = String(bill.billNo).trim();
       return /^\d+$/.test(bn) ? Math.max(highest, Number(bn)) : highest;
-    }, 0) + 1;
+    }, 0);
+    const nextBillNumber = Math.max(summary?.max_bill_no ?? 0, loadedMax) + 1;
     setFormData({
       name: '', phone: '', billNo: String(nextBillNumber).padStart(4, '0'), item: '', deliveryDate: '',
       measurements: Object.fromEntries(MEASUREMENT_FIELDS.map((field) => [field, ''])),
@@ -2250,12 +2367,21 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       editingId ? 'Update this bill?' : 'Create this bill?',
       `${formData.name} · Bill #${billNo} will be ${editingId ? 'updated' : 'created'}.`,
       async () => {
+        // A new bill gets one key per form session, so a double-tap or a retry after a network
+        // error cannot create it twice. Edits (PUT) are naturally idempotent.
+        const sig = JSON.stringify(payload);
+        if (!editingId && (!billCreateKeyRef.current || billCreateKeyRef.current.sig !== sig)) {
+          billCreateKeyRef.current = { key: newIdempotencyKey(), sig };
+        }
         try {
           await request(`/api/bills${editingId ? `/${editingId}` : ''}`, {
             method: editingId ? 'PUT' : 'POST',
             body: payload,
+            headers: editingId ? {} : { 'Idempotency-Key': billCreateKeyRef.current.key },
           });
+          billCreateKeyRef.current = null;
           await loadBills();
+          loadSummary();
           resetForm();
           setShowBillModal(false);
           setError('');
@@ -2290,28 +2416,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     return `${origin}/track`;
   };
 
-  const getAmountQrUrl = (bill) => {
-    const origin = window.location.protocol === 'file:' ? 'http://localhost:8000' : window.location.origin;
-    if (!bill || !bill.billNo || !bill.tracking_code) return '';
-    const upiId = (payUpiOverride || localStorage.getItem('bbs_shop_upi_id') || '').trim();
-    const q = new URLSearchParams({ billNo: String(bill.billNo), code: String(bill.tracking_code) });
-    if (upiId) q.set('upi', upiId);
-    return `${origin}/api/public/qr?${q.toString()}`;
-  };
-
-  const buildWhatsAppPaymentSection = (bill) => {
-    const pendingNum = Math.max(0, Number(bill?.pending) || 0);
-    if (pendingNum <= 0) return '';
-    const trackUrl = getAutoTrackUrl(bill);
-    const qrUrl = getAmountQrUrl(bill);
-    const upiId = (payUpiOverride || localStorage.getItem('bbs_shop_upi_id') || '').trim();
-    const upiLine = upiId
-      ? `\n📲 Direct UPI Pay Link: upi://pay?pa=${encodeURIComponent(upiId)}&pn=${encodeURIComponent('Kalyani Embroidery')}&am=${encodeURIComponent(pendingNum.toFixed(2))}&tn=${encodeURIComponent(`Bill #${bill.billNo}`)}&cu=INR`
-      : '';
-    const qrLine = qrUrl ? `\n🧾 Exact ₹${pendingNum} QR Code: ${qrUrl}` : '';
-    return `\n💳 বাকি টাকা (₹${pendingNum}) পেমেন্ট করতে লিংকে যান: ${trackUrl}${qrLine}${upiLine}`;
-  };
-
   const buildReadyWhatsAppMessage = (bill) => {
     const deliveryDateText = bill.delivery_date ? `\n📅 Delivery Date: ${formatDateDDMMYY(bill.delivery_date)}` : '';
     const workerText = bill.work_completed_by_name ? `\n🧵 কাজ সম্পন্ন করেছেন: ${bill.work_completed_by_name}` : '';
@@ -2319,8 +2423,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       ? `\n🔑 Unique Code: ${bill.tracking_code}\n🔗 লাইভ স্ট্যাটাস দেখুন: ${getAutoTrackUrl(bill)}`
       : '';
     const pendingText = Number(bill.pending) > 0 ? `₹${bill.pending}` : '₹0 (Paid)';
-    const paymentText = buildWhatsAppPaymentSection(bill);
-    return `Hello ${bill.name},\n\nআপনার কাজ সম্পন্ন হয়েছে! (Order Ready) ✅\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}${workerText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending (Due): ${pendingText}${codeText}${paymentText}\n\nদোকান থেকে ডেলিভারি নিয়ে যাবেন। ধন্যবাদ — Kalyani Embroidery`;
+    return `Hello ${bill.name},\n\nআপনার কাজ সম্পন্ন হয়েছে! (Order Ready) ✅\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}${workerText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending (Due): ${pendingText}${codeText}\n\nদোকান থেকে ডেলিভারি নিয়ে যাবেন। ধন্যবাদ — Kalyani Embroidery`;
   };
 
   const sendReadyWhatsAppNow = async (bill) => {
@@ -2344,7 +2447,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     setPaymentBill(bill);
     setPayAmountInput(String(Math.max(0, Number(bill.pending) || 0)));
     setPayMethodInput('UPI');
-    setPayRefInput(bill.last_payment_method === 'UTR_PENDING' ? (bill.last_payment_ref || '') : '');
     setPaymentError('');
   };
 
@@ -2360,35 +2462,64 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     if (amt > maxDue + 0.001) {
       return setPaymentError(`Pending due (₹${maxDue})-er beshi amount dewa jabe na.`);
     }
-    if (payUpiOverride.trim()) {
-      localStorage.setItem('bbs_shop_upi_id', payUpiOverride.trim());
+
+    const bill = paymentBill;
+    const body = { payAmount: amt, method: payMethodInput, paymentRef: '' };
+    // Same attempt, same key: a retry after a network error cannot record the payment twice.
+    const sig = JSON.stringify(body);
+    if (!paymentKeyRef.current || paymentKeyRef.current.sig !== sig) {
+      paymentKeyRef.current = { key: newIdempotencyKey(), sig };
     }
+    const idemKey = paymentKeyRef.current.key;
+
+    const before = {
+      down: bill.down,
+      pending: bill.pending,
+      last_payment_method: bill.last_payment_method,
+      last_payment_ref: bill.last_payment_ref,
+      last_payment_at: bill.last_payment_at,
+    };
+    const newDown = Math.round((Number(bill.down) + amt) * 100) / 100;
+    const newPending = Math.max(0, Math.round((Number(bill.amount) - newDown) * 100) / 100);
+    const applyPatch = (patch) => {
+      setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)));
+      setMeasurementBill((b) => (b?.id === bill.id ? { ...b, ...patch } : b));
+    };
+
+    // Optimistic (#9): update the row and close the form now. If the server refuses, roll back and reopen it.
+    beginMutation();
+    applyPatch({ down: newDown, pending: newPending });
+    setPaymentBill(null);
+    setPaymentDoneAlert({
+      name: bill.name, billNo: bill.billNo, paidNow: amt, remaining: newPending,
+      method: payMethodInput, fullPaid: newPending <= 0,
+    });
     setRecordingPayment(true);
     try {
-      const updated = await request(`/api/bills/${paymentBill.id}/record-payment`, {
+      const updated = await request(`/api/bills/${bill.id}/record-payment`, {
         method: 'POST',
-        body: {
-          payAmount: amt,
-          method: payMethodInput,
-          paymentRef: payRefInput.trim(),
-        },
+        body,
+        headers: { 'Idempotency-Key': idemKey },
       });
-      setBills((prev) => prev.map((b) => (b.id === paymentBill.id ? { ...b, ...updated } : b)));
-      setMeasurementBill((b) => (b?.id === paymentBill.id ? { ...b, ...updated } : b));
+      applyPatch(updated);
+      paymentKeyRef.current = null;
       const remaining = Math.max(0, Number(updated.pending) || 0);
       setPaymentDoneAlert({
-        name: paymentBill.name,
-        billNo: paymentBill.billNo,
-        paidNow: amt,
-        remaining,
-        method: payMethodInput,
-        fullPaid: remaining <= 0,
+        name: bill.name, billNo: bill.billNo, paidNow: amt, remaining,
+        method: payMethodInput, fullPaid: remaining <= 0,
       });
+      loadSummary();
       await loadWorkActivity();
-      setPaymentBill(null);
     } catch (err) {
-      if (err.status !== 401) setPaymentError(err.message);
+      if (err.status !== 401) {
+        applyPatch(before);
+        setPaymentDoneAlert(null);
+        setPaymentBill(bill);
+        setPayAmountInput(String(amt));
+        setPaymentError(err.message);
+      }
     } finally {
+      endMutation();
       setRecordingPayment(false);
     }
   };
@@ -2398,8 +2529,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     const codeText = bill.tracking_code
       ? `\n🔑 Unique Code: ${bill.tracking_code}\n🔗 Order Status Link: ${getAutoTrackUrl(bill)}`
       : '';
-    const paymentText = buildWhatsAppPaymentSection(bill);
-    const msg = `Hello ${bill.name},\n\nYour Bill Details (Kalyani Embroidery):\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending Amount: ₹${bill.pending}${codeText}${paymentText}\n\nThank you!`;
+    const msg = `Hello ${bill.name},\n\nYour Bill Details (Kalyani Embroidery):\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending Amount: ₹${bill.pending}${codeText}\n\nThank you!`;
     requestConfirmation('Send WhatsApp message?', `Bill details & auto-track link for ${bill.name} will open in WhatsApp.`, () => {
       window.open(`https://wa.me/${bill.phone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
     }, 'Open WhatsApp');
@@ -2427,31 +2557,57 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   };
 
   // Mark Complete -> Triggers WhatsApp Popup!
-  const markWorkComplete = (bill, workerId = '') => {
-    const worker = isAdmin ? employeeUsers.find((a) => a.user_id === workerId) : null;
-    if (isAdmin && !worker) {
-      setWorkTrackingError('Select the employee who completed this job.');
+  const markWorkComplete = (bill) => {
+    if (!bill.assigned_to) {
+      setWorkTrackingError('Assign this job before marking it complete.');
+      return;
+    }
+    const assignedWorker = employeeUsers.find((worker) => worker.user_id === bill.assigned_to);
+    if (isAdmin && !isOwner && assignedWorker?.role === 'owner') {
+      setWorkTrackingError('Only the owner can update a job assigned to the owner.');
+      return;
+    }
+    if (!isAdmin && bill.assigned_to !== user.user_id) {
+      setWorkTrackingError('Only the assigned employee can complete this job.');
       return;
     }
     requestConfirmation(
       'Mark this job as complete?',
-      `${bill.name} · Bill #${bill.billNo} will be marked completed by ${worker ? worker.name : 'you'}.`,
+      `${bill.name} · Bill #${bill.billNo} will be marked completed by ${bill.assigned_to_name || user.name}.`,
       async () => {
         setSavingWorkTracking(true);
         setWorkTrackingError('');
+        // Optimistic (#9): show the job as completed now; roll back if the server refuses.
+        const before = {
+          work_status: bill.work_status,
+          work_completed_by: bill.work_completed_by,
+          work_completed_by_name: bill.work_completed_by_name,
+          work_completed_at: bill.work_completed_at,
+        };
+        const applyPatch = (patch) => {
+          setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)));
+          setMeasurementBill((b) => (b?.id === bill.id ? { ...b, ...patch } : b));
+        };
+        beginMutation();
+        applyPatch({
+          work_status: 'completed',
+          work_completed_by: bill.assigned_to,
+          work_completed_by_name: bill.assigned_to_name,
+          work_completed_at: new Date().toISOString(),
+        });
         try {
-          const completion = await request(`/api/bills/${bill.id}/work-complete`, {
-            method: 'POST',
-            ...(worker ? { body: { workerId: worker.user_id } } : {}),
-          });
-          const updatedBill = { ...bill, ...completion };
-          setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, ...completion } : b));
-          setMeasurementBill((b) => b?.id === bill.id ? updatedBill : b);
-          setReadyWhatsAppBill(updatedBill);
+          const completion = await request(`/api/bills/${bill.id}/work-complete`, { method: 'POST' });
+          applyPatch(completion);
+          setReadyWhatsAppBill({ ...bill, ...completion });
+          loadSummary();
           await loadWorkActivity();
         } catch (err) {
-          if (err.status !== 401) setWorkTrackingError(err.message);
+          if (err.status !== 401) {
+            applyPatch(before);
+            setWorkTrackingError(err.message);
+          }
         } finally {
+          endMutation();
           setSavingWorkTracking(false);
         }
       },
@@ -2475,12 +2631,12 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             const res = await request(`/api/bills/${measurementBill.id}/work-complete`, { method: 'PUT', body: { workerId: target.user_id } });
             setBills((prev) => prev.map((b) => b.id === measurementBill.id ? { ...b, ...res } : b));
             setMeasurementBill((b) => b?.id === measurementBill.id ? { ...b, ...res } : b);
-            setWorkTrackingNotice('Employee assignment updated.');
+              setWorkTrackingNotice('Employee assignment updated.');
           } else {
             const res = await request(`/api/bills/${measurementBill.id}/work-change-request`, { method: 'POST', body: { workerId: target.user_id } });
             setBills((prev) => prev.map((b) => b.id === measurementBill.id ? { ...b, ...res } : b));
             setMeasurementBill((b) => b?.id === measurementBill.id ? { ...b, ...res } : b);
-            setWorkTrackingNotice(`Change request sent for ${target.name}.`);
+              setWorkTrackingNotice(target.role === 'owner' ? `Assigned to ${target.name}.` : `Approval request sent to ${target.name}.`);
           }
           setWorkEditMode(false);
           await loadWorkActivity();
@@ -2561,28 +2717,24 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     }
   };
 
-  // Filtering + Tabbing
-  const q = searchTerm.trim().toLowerCase();
-  const filteredBills = bills.filter((bill) => {
-    const stage = getBillWorkStage(bill);
-    if (billTab === 'received' && stage !== 'received') return false;
-    if (billTab === 'in_progress' && stage !== 'in_progress') return false;
-    if (billTab === 'completed' && stage !== 'completed') return false;
-    if (billTab === 'due' && Number(bill.pending) <= 0) return false;
-
-    if (filterItem && !String(bill.item || '').toLowerCase().includes(filterItem.toLowerCase())) return false;
-    if (filterWorker && bill.work_completed_by !== filterWorker && bill.assigned_to !== filterWorker) return false;
-
-    if (!q) return true;
-    return [bill.billNo, bill.name, bill.phone, bill.item, bill.tracking_code].some((v) =>
-      String(v || '').toLowerCase().includes(q)
-    );
-  });
-
-  const exportCsv = () => {
+  const exportCsv = async () => {
+    // Fetch every matching bill, page by page, so the file is complete (the screen only holds loaded pages).
+    const exportRows = [];
+    let offset = 0;
+    try {
+      for (;;) {
+        const { data, headers: resHeaders } = await fetchBillPage(offset, MAX_PAGE);
+        exportRows.push(...data);
+        offset += data.length;
+        if (data.length === 0 || offset >= (Number(resHeaders.get('X-Total-Count')) || 0)) break;
+      }
+    } catch (err) {
+      if (err.status !== 401) setError(err.message);
+      return;
+    }
     const headers = ['Bill No', 'Unique Code', 'Customer Name', 'Phone', 'Item', 'Amount', 'Advance', 'Pending', 'Delivery Date', 'Status', 'Worker'];
     const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = filteredBills.map((b) => [
+    const rows = exportRows.map((b) => [
       b.billNo, b.tracking_code || '', b.name, `+${b.phone}`, b.item,
       b.amount, b.down, b.pending, formatDateDDMMYY(b.delivery_date),
       getBillWorkStage(b), b.work_completed_by_name || b.assigned_to_name || '',
@@ -2601,14 +2753,8 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [todayY, todayM, todayD] = todayDate.split('-').map(Number);
   const reminderLimitDate = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 3));
   const tomorrowDateValue = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 1));
-  const activeDeliveryAlert = bills
-    .filter((b) =>
-      b.delivery_date &&
-      Number(b.delivery_alert_accepted) !== 1 &&
-      !dismissedDeliveryAlertIds.has(b.id) &&
-      (b.delivery_remind_on ? b.delivery_remind_on <= todayDate : b.delivery_date <= reminderLimitDate)
-    )
-    .sort((a, b) => a.delivery_date.localeCompare(b.delivery_date))[0];
+  // The server returns only the due alerts, already sorted by delivery date.
+  const activeDeliveryAlert = alertBills.find((b) => !dismissedDeliveryAlertIds.has(b.id));
 
   const acceptDeliveryAlert = (bill) => {
     requestConfirmation('Accept delivery reminder?', `Turn off reminder for ${bill.name} · Bill #${bill.billNo}?`, async () => {
@@ -2616,6 +2762,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       try {
         await request(`/api/bills/${bill.id}/delivery-alert/accept`, { method: 'POST' });
         setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, delivery_alert_accepted: 1 } : b));
+        setAlertBills((prev) => prev.filter((b) => b.id !== bill.id));
       } catch (err) { if (err.status !== 401) setDeliveryAlertError(err.message); }
       finally { setAcceptingDeliveryAlert(false); }
     }, 'Accept');
@@ -2627,6 +2774,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     try {
       await request(`/api/bills/${bill.id}/delivery-alert/remind`, { method: 'POST', body: { remindOn: deliveryReminderDate } });
       setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, delivery_remind_on: deliveryReminderDate } : b));
+      setAlertBills((prev) => prev.filter((b) => b.id !== bill.id));
       setShowReminderReschedule(false);
       setDeliveryReminderDate('');
     } catch (err) { if (err.status !== 401) setDeliveryAlertError(err.message); }
@@ -2650,6 +2798,12 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
   const unreadCount = workActivity.filter((a) => new Date(a.created_at).getTime() > new Date(workActivityLastSeen).getTime()).length;
   const activeWorkChangeRequest = pendingWorkRequests[0];
+  const measurementAssignee = employeeUsers.find((worker) => worker.user_id === measurementBill?.assigned_to);
+  const adminBlockedByOwnerAssignment = isAdmin && !isOwner && measurementAssignee?.role === 'owner';
+  const canCompleteMeasurementWork = Boolean(
+    measurementBill?.assigned_to &&
+    (isOwner || (!isAdmin && measurementBill.assigned_to === user.user_id) || (isAdmin && measurementAssignee?.role !== 'owner'))
+  );
   const isDark = theme === 'dark';
   const cardBg = isDark ? 'border-gray-800 bg-[#181d2c]' : 'border-gray-200 bg-white';
 
@@ -2660,123 +2814,126 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     { id: 'settings', label: 'Settings', icon: <IconSettings /> },
   ];
 
-  const totalAmount = filteredBills.reduce((s, b) => s + Number(b.amount || 0), 0);
-  const totalPending = filteredBills.reduce((s, b) => s + Number(b.pending || 0), 0);
-  const completedCount = bills.filter((b) => Boolean(b.work_completed_by)).length;
+  // Totals come from the server, so they cover every matching bill, not just the loaded pages.
+  const totalAmount = summary?.filtered.amount ?? 0;
+  const totalPending = summary?.filtered.pending ?? 0;
+  const completedCount = summary?.counts.completed ?? 0;
 
   return (
     <div className={`flex min-h-screen flex-col ${isDark ? 'is-dark bg-[#111521] text-gray-100' : 'bg-[#f8f9fc] text-gray-900'}`}>
       {/* Top Refrens-style Purple Navbar */}
-      <header className="sticky top-0 z-40 flex h-14 items-center justify-between gap-3 bg-gray-900 px-3 text-white shadow-sm sm:px-5">
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            aria-label="Toggle navigation"
-            className="rounded-lg p-1.5 hover:bg-white/10 md:hidden"
-          >
-            ☰
-          </button>
-          <button type="button" onClick={() => setActiveNav('bills')} className="flex items-center gap-2 text-left">
-            <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-sm font-extrabold">K</span>
-            <span className="hidden text-base font-bold tracking-tight sm:inline">Kalyani Embroidery</span>
-          </button>
-        </div>
-
-        {/* Center Global Search Bar (Ctrl+K) */}
-        <div className="relative flex max-w-md flex-1 items-center">
-          <span className="pointer-events-none absolute left-3 text-white/70"><IconSearch /></span>
-          <input
-            ref={searchInputRef}
-            type="text"
-            placeholder="Search bills, customer, phone, code…"
-            value={searchTerm}
-            onChange={(e) => { setSearch(e.target.value); if (activeNav !== 'bills') setActiveNav('bills'); }}
-            className="w-full rounded-xl bg-white/15 py-1.5 pl-9 pr-14 text-sm text-white placeholder-white/70 outline-none ring-1 ring-white/15 focus:bg-white/20 focus:ring-white/40"
-          />
-          <span className="pointer-events-none absolute right-2.5 hidden rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 sm:inline">Ctrl K</span>
-        </div>
-
-        {/* Right Actions */}
-        <div className="flex items-center gap-1.5 sm:gap-2.5">
-          <HeaderClock />
-
-          <button
-            type="button"
-            onClick={onOpenTrack}
-            title="Open Customer Tracking Page"
-            className="hidden items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/25 sm:inline-flex"
-          >
-            <IconTrack /> <span>Track Page</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleTheme}
-            title="Switch theme"
-            className="rounded-lg p-2 hover:bg-white/15"
-          >
-            {theme === 'light' ? <IconMoon /> : <IconSun />}
-          </button>
-
-          {/* Notifications Bell */}
-          <div className="relative">
+      <header className="safe-top-header sticky top-0 z-40 w-full bg-gray-900 text-white shadow-sm">
+        <div className="safe-x flex min-h-[3.5rem] items-center justify-between gap-3 sm:px-5">
+          <div className="flex items-center gap-3">
             <button
               type="button"
-              onClick={() => {
-                const next = !showWorkNotifications;
-                setShowWorkNotifications(next);
-                if (next) {
-                  const nowIso = new Date().toISOString();
-                  localStorage.setItem(`bbs_work_activity_seen_${user.user_id}`, nowIso);
-                  setWorkActivityLastSeen(nowIso);
-                }
-              }}
-              aria-label="Notifications"
-              className="relative rounded-lg p-2 hover:bg-white/15"
+              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+              aria-label="Toggle navigation"
+              className="rounded-lg p-1.5 hover:bg-white/10 md:hidden"
             >
-              <IconBell />
-              {unreadCount > 0 && (
-                <span className="badge-pulse absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
-                  {unreadCount > 99 ? '99+' : unreadCount}
-                </span>
-              )}
+              ☰
             </button>
-            {showWorkNotifications && (
-              <div className={`pop-in absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl ${cardBg} ${isDark ? 'text-gray-100' : 'text-gray-900'}`}>
-                <div className={`flex items-center justify-between border-b px-4 py-3 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-                  <h3 className="text-sm font-bold">Notifications</h3>
-                  <button type="button" onClick={() => setShowWorkNotifications(false)} className="text-xs opacity-60 hover:opacity-100">✕</button>
-                </div>
-                {workActivityError && <p className="px-4 pt-2 text-xs text-red-500">{workActivityError}</p>}
-                <div className="max-h-80 overflow-y-auto">
-                  {workActivity.length === 0 ? (
-                    <p className="px-4 py-6 text-center text-xs opacity-60">No recent notifications.</p>
-                  ) : (
-                    workActivity.map((act) => (
-                      <div key={act.id} className={`border-b px-4 py-2.5 last:border-0 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-                        <p className="text-xs leading-relaxed">{describeWorkActivity(act)}</p>
-                        <p className="mt-1 text-[10px] opacity-55">{new Date(act.created_at).toLocaleString()}</p>
-                      </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
+            <button type="button" onClick={() => setActiveNav('bills')} className="flex items-center gap-2 text-left">
+              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-sm font-extrabold">K</span>
+              <span className="hidden text-base font-bold tracking-tight sm:inline">Kalyani Embroidery</span>
+            </button>
           </div>
 
-          {/* User Avatar Button */}
-          <button
-            type="button"
-            onClick={() => setActiveNav('settings')}
-            title="Profile & Settings"
-            className="flex items-center gap-2 rounded-full bg-white/15 py-1 pl-1 pr-2.5 text-left hover:bg-white/25"
-          >
-            <div className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-violet-700">
-              {avatarUrl ? <img src={avatarUrl} alt="Avatar" className="h-full w-full object-cover" /> : (user.name || user.user_id).slice(0, 1).toUpperCase()}
+          {/* Center Global Search Bar (Ctrl+K) */}
+          <div className="relative flex max-w-md flex-1 items-center">
+            <span className="pointer-events-none absolute left-3 text-white/70"><IconSearch /></span>
+            <input
+              ref={searchInputRef}
+              type="text"
+              placeholder="Search bills, customer, phone, code…"
+              value={searchInput}
+              onChange={(e) => { setSearch(e.target.value); if (activeNav !== 'bills') setActiveNav('bills'); }}
+              className="w-full rounded-xl bg-white/15 py-1.5 pl-9 pr-14 text-sm text-white placeholder-white/70 outline-none ring-1 ring-white/15 focus:bg-white/20 focus:ring-white/40"
+            />
+            <span className="pointer-events-none absolute right-2.5 hidden rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 sm:inline">Ctrl K</span>
+          </div>
+
+          {/* Right Actions */}
+          <div className="flex items-center gap-1.5 sm:gap-2.5">
+            <HeaderClock />
+
+            <button
+              type="button"
+              onClick={onOpenTrack}
+              title="Open Customer Tracking Page"
+              className="hidden items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/25 sm:inline-flex"
+            >
+              <IconTrack /> <span>Track Page</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title="Switch theme"
+              className="rounded-lg p-2 hover:bg-white/15"
+            >
+              {theme === 'light' ? <IconMoon /> : <IconSun />}
+            </button>
+
+            {/* Notifications Bell */}
+            <div className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showWorkNotifications;
+                  setShowWorkNotifications(next);
+                  if (next) {
+                    const nowIso = new Date().toISOString();
+                    localStorage.setItem(`bbs_work_activity_seen_${user.user_id}`, nowIso);
+                    setWorkActivityLastSeen(nowIso);
+                  }
+                }}
+                aria-label="Notifications"
+                className="relative rounded-lg p-2 hover:bg-white/15"
+              >
+                <IconBell />
+                {unreadCount > 0 && (
+                  <span className="badge-pulse absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
+                    {unreadCount > 99 ? '99+' : unreadCount}
+                  </span>
+                )}
+              </button>
+              {showWorkNotifications && (
+                <div className={`pop-in absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl ${cardBg} ${isDark ? 'text-gray-100' : 'text-gray-900'}`}>
+                  <div className={`flex items-center justify-between border-b px-4 py-3 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
+                    <h3 className="text-sm font-bold">Notifications</h3>
+                    <button type="button" onClick={() => setShowWorkNotifications(false)} className="text-xs opacity-60 hover:opacity-100">✕</button>
+                  </div>
+                  {workActivityError && <p className="px-4 pt-2 text-xs text-red-500">{workActivityError}</p>}
+                  <div className="max-h-80 overflow-y-auto">
+                    {workActivity.length === 0 ? (
+                      <p className="px-4 py-6 text-center text-xs opacity-60">No recent notifications.</p>
+                    ) : (
+                      workActivity.map((act) => (
+                        <div key={act.id} className={`border-b px-4 py-2.5 last:border-0 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
+                          <p className="text-xs leading-relaxed">{describeWorkActivity(act)}</p>
+                          <p className="mt-1 text-[10px] opacity-55">{new Date(act.created_at).toLocaleString()}</p>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
-            <span className="hidden text-xs font-semibold sm:inline">{user.name}</span>
-          </button>
+
+            {/* User Avatar Button */}
+            <button
+              type="button"
+              onClick={() => setActiveNav('settings')}
+              title="Profile & Settings"
+              className="flex items-center gap-2 rounded-full bg-white/15 py-1 pl-1 pr-2.5 text-left hover:bg-white/25"
+            >
+              <div className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-violet-700">
+                {avatarUrl ? <img src={avatarUrl} alt="Avatar" className="h-full w-full object-cover" /> : (user.name || user.user_id).slice(0, 1).toUpperCase()}
+              </div>
+              <span className="hidden text-xs font-semibold sm:inline">{user.name}</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -2821,8 +2978,8 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         {/* Mobile Nav Drawer */}
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-50 bg-slate-950/50 md:hidden" onClick={() => setMobileMenuOpen(false)}>
-            <div onClick={(e) => e.stopPropagation()} className={`flex h-full w-64 flex-col justify-between p-4 shadow-2xl ${isDark ? 'bg-[#151927] text-white' : 'bg-white text-gray-900'}`}>
-              <div className="space-y-1">
+            <div onClick={(e) => e.stopPropagation()} className={`safe-top-header safe-bottom flex h-full w-64 flex-col justify-between px-4 shadow-2xl ${isDark ? 'bg-[#151927] text-white' : 'bg-white text-gray-900'}`}>
+              <div className="space-y-1 pt-4">
                 <p className="mb-4 px-3 text-base font-bold">Kalyani Embroidery</p>
                 {sidebarItems.map((item) => (
                   <button
@@ -2866,7 +3023,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                   <h1 className="text-lg font-bold">Bills & Orders</h1>
                   <div className="mt-2.5 flex items-center gap-3 overflow-x-auto border-b border-gray-200/70 pb-0.5 text-xs whitespace-nowrap sm:gap-5 sm:text-sm">
                     {[
-                      { id: 'all', label: `All (${bills.length})` },
+                      { id: 'all', label: `All (${summary ? summary.counts.all : billsTotal})` },
                       { id: 'received', label: 'Received' },
                       { id: 'in_progress', label: 'In Progress' },
                       { id: 'completed', label: `Done (${completedCount})` },
@@ -2920,7 +3077,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                   </button>
                   <button
                     type="button"
-                    onClick={() => { setFilterItem(''); setFilterWorker(''); setSearch(''); setBillTab('all'); }}
+                    onClick={() => { setFilterItem(''); setFilterWorker(''); setSearch(''); setSearchTerm(''); setBillTab('all'); }}
                     className="text-xs font-semibold opacity-65 hover:opacity-100"
                   >
                     ↻ Reset
@@ -2950,7 +3107,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
               <div className="grid grid-cols-3 gap-2 sm:gap-3">
                 <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
                   <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Bills</p>
-                  <p className="mt-0.5 text-sm font-bold sm:mt-1 sm:text-2xl">{filteredBills.length}</p>
+                  <p className="mt-0.5 text-sm font-bold sm:mt-1 sm:text-2xl">{summary ? summary.filtered.count : (billsLoading ? '…' : billsTotal)}</p>
                 </div>
                 <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
                   <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Total</p>
@@ -2981,7 +3138,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                       </tr>
                     </thead>
                     <tbody className={`divide-y ${isDark ? 'divide-gray-800' : 'divide-gray-100'}`}>
-                      {filteredBills.length > 0 ? filteredBills.map((bill) => {
+                      {billsLoading && bills.length === 0 ? <BillRowsSkeleton /> : bills.length > 0 ? bills.map((bill) => {
                         const stage = getBillWorkStage(bill);
                         return (
                           <tr key={bill.id} className={isDark ? 'hover:bg-white/5' : 'hover:bg-purple-50/40'}>
@@ -3001,10 +3158,10 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                             <td className="px-4 py-3">{bill.item || '—'}</td>
                             <td className="px-4 py-3">
                               <div className="font-semibold">₹{bill.amount}</div>
-                              <div className="text-[11px]">
+                              <div className="text-xs">
                                 {Number(bill.pending) > 0 ? (
                                   <>
-                                    <span className="text-emerald-600">Adv ₹{bill.down}</span>
+                                    <span className="font-semibold text-emerald-600">Adv ₹{bill.down}</span>
                                     {' · '}
                                     <span className="font-semibold text-rose-600">Due ₹{bill.pending}</span>
                                   </>
@@ -3041,7 +3198,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                                 {!bill.work_completed_by && (
                                   <button
                                     type="button"
-                                    onClick={() => isAdmin ? setMeasurementBill(bill) : markWorkComplete(bill)}
+                                    onClick={() => setMeasurementBill(bill)}
                                     disabled={savingWorkTracking}
                                     className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
                                   >
@@ -3094,6 +3251,18 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                     </tbody>
                   </table>
                 </div>
+                {bills.length < billsTotal && (
+                  <div className={`flex justify-center border-t p-3 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
+                    <button
+                      type="button"
+                      onClick={loadMoreBills}
+                      disabled={loadingMoreBills}
+                      className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-60"
+                    >
+                      {loadingMoreBills ? 'Loading…' : `Load more (${billsTotal - bills.length} left)`}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
           )}
@@ -3318,7 +3487,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                 <p className="mt-0.5 text-xs opacity-65">Completed at: {new Date(measurementBill.work_completed_at).toLocaleString()}</p>
               )}
 
-              {!measurementBill.work_completed_by && (
+              {!measurementBill.work_completed_by && !adminBlockedByOwnerAssignment && (
                 <div className="mt-3 space-y-3 border-t border-gray-200/60 pt-3">
                   {/* Optional: Mark In Progress */}
                   <div className="flex flex-wrap items-end gap-2">
@@ -3326,7 +3495,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                       <label className="flex-1 text-xs font-semibold">
                         Assign / Start Work
                         <select value={workStartEmployee} onChange={(e) => setWorkStartEmployee(e.target.value)} className="ref-input mt-1 py-1.5 text-xs">
-                          <option value="">Select staff (optional)</option>
+                          <option value="">Select staff to assign</option>
                           {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name}</option>)}
                         </select>
                       </label>
@@ -3334,32 +3503,27 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                     <button
                       type="button"
                       onClick={() => updateWorkStatusInProgress(measurementBill, workStartEmployee)}
-                      disabled={savingWorkTracking}
+                      disabled={savingWorkTracking || (isAdmin && !workStartEmployee)}
                       className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
                     >
-                      🧵 কাজ শুরু করুন (In Progress)
+                      🧵 Assign & Start Work
                     </button>
                   </div>
 
-                  {/* Mark Complete -> Opens WhatsApp Popup */}
                   <div className="space-y-2 border-t border-gray-200/60 pt-3">
-                    {isAdmin && (
-                      <label className="block text-xs font-semibold">
-                        Who completed this job?
-                        <select value={workCompleteEmployee} onChange={(e) => setWorkCompleteEmployee(e.target.value)} className="ref-input mt-1 py-1.5 text-xs">
-                          <option value="">Select employee or admin</option>
-                          {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name} ({w.role})</option>)}
-                        </select>
-                      </label>
+                    <p className="text-xs opacity-75">
+                      Assigned to: <strong>{measurementBill.assigned_to_name || 'Not assigned yet'}</strong>
+                    </p>
+                    {canCompleteMeasurementWork && (
+                      <button
+                        type="button"
+                        onClick={() => markWorkComplete(measurementBill)}
+                        disabled={savingWorkTracking}
+                        className="w-full rounded-xl bg-emerald-600 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
+                      >
+                        {savingWorkTracking ? 'Saving…' : '✓ Mark Complete'}
+                      </button>
                     )}
-                    <button
-                      type="button"
-                      onClick={() => markWorkComplete(measurementBill, workCompleteEmployee)}
-                      disabled={savingWorkTracking || (isAdmin && !workCompleteEmployee)}
-                      className="w-full rounded-xl bg-emerald-600 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                    >
-                      {savingWorkTracking ? 'Saving…' : '✓ Mark Complete'}
-                    </button>
                   </div>
                 </div>
               )}
@@ -3383,7 +3547,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                       <button
                         type="button"
                         onClick={() => { setWorkEditEmployee(measurementBill.work_completed_by); setWorkEditMode(true); }}
-                        disabled={savingWorkTracking || (!isAdmin && Boolean(measurementBill.work_change_requested_to))}
+                        disabled={savingWorkTracking || adminBlockedByOwnerAssignment || (!isAdmin && measurementBill.work_completed_by !== user.user_id) || (!isAdmin && Boolean(measurementBill.work_change_requested_to))}
                         className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-40"
                       >
                         ✎ Edit Assigned Employee
@@ -3396,7 +3560,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                       </select>
                       <div className="flex gap-2">
                         <button type="button" onClick={submitWorkChange} disabled={savingWorkTracking || !workEditEmployee || workEditEmployee === measurementBill.work_completed_by} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
-                          {isAdmin ? 'Save Changes' : 'Request Approval'}
+                          {isAdmin ? 'Save Changes' : employeeUsers.find((w) => w.user_id === workEditEmployee)?.role === 'owner' ? 'Assign to Owner' : 'Request Approval'}
                         </button>
                         <button type="button" onClick={() => setWorkEditMode(false)} className="rounded-lg border px-3 py-1.5 text-xs font-semibold">Cancel</button>
                       </div>
@@ -3443,29 +3607,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
             <div className={`mb-4 rounded-xl border p-3 ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'}`}>
               <label className="mb-1 block text-[11px] font-semibold opacity-75">Shop UPI ID (QR / UPI App link-er jonno)</label>
-              <input
-                type="text"
-                value={payUpiOverride}
-                onChange={(e) => setPayUpiOverride(e.target.value)}
-                placeholder="যেমন: shopname@okaxis বা Render env UPI_ID"
-                className="ref-input py-1.5 text-xs"
-              />
-              {payUpiOverride.trim() && Number(payAmountInput) > 0 && (
-                <div className="mt-3 flex flex-col items-center gap-2">
-                  <UpiQrBox
-                    upiId={payUpiOverride.trim()}
-                    merchantName="Kalyani Embroidery"
-                    amount={Number(payAmountInput)}
-                    note={`Bill #${paymentBill.billNo}`}
-                  />
-                  <a
-                    href={`upi://pay?pa=${encodeURIComponent(payUpiOverride.trim())}&pn=${encodeURIComponent('Kalyani Embroidery')}&am=${encodeURIComponent(Number(payAmountInput).toFixed(2))}&tn=${encodeURIComponent(`Bill #${paymentBill.billNo}`)}&cu=INR`}
-                    className="inline-flex w-full items-center justify-center rounded-xl bg-emerald-600 px-3 py-2 text-xs font-bold text-white hover:bg-emerald-700"
-                  >
-                    📲 Open UPI App (₹{Number(payAmountInput)})
-                  </a>
-                </div>
-              )}
+              <input type="text" disabled value="" className="ref-input py-1.5 text-xs opacity-60" />
             </div>
 
             <form onSubmit={handleRecordPayment} className="space-y-3">
@@ -3493,14 +3635,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
               </div>
               <div>
                 <label className="mb-1 block text-xs font-semibold">UTR / Note (Optional)</label>
-                <input
-                  type="text"
-                  maxLength={80}
-                  value={payRefInput}
-                  onChange={(e) => setPayRefInput(e.target.value)}
-                  placeholder="যেমন: UTR / payment note"
-                  className="ref-input py-1.5 text-xs"
-                />
+                <input type="text" disabled value="" className="ref-input py-1.5 text-xs opacity-60" />
               </div>
               <div className="flex justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setPaymentBill(null)} className="rounded-lg px-4 py-2 text-xs font-semibold">Cancel</button>
@@ -3634,20 +3769,63 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   );
 }
 
+/* ---------------- Skeleton loaders (#8) ---------------- */
+function AppLoadingShell() {
+  return (
+    <div className="min-h-screen bg-[#f8f9fc] p-4 sm:p-6" aria-busy="true" aria-label="Loading">
+      <div className="mx-auto max-w-6xl space-y-4">
+        <div className="h-14 animate-pulse rounded-xl bg-gray-200" />
+        <div className="grid grid-cols-3 gap-3">
+          {[0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-gray-200" />)}
+        </div>
+        <div className="h-80 animate-pulse rounded-xl bg-gray-200" />
+      </div>
+    </div>
+  );
+}
+
+function BillRowsSkeleton({ rows = 6 }) {
+  const widths = ['w-24', 'w-32', 'w-20', 'w-28', 'w-16', 'w-24', 'w-20', 'w-12'];
+  return Array.from({ length: rows }).map((_, r) => (
+    <tr key={r} aria-hidden="true">
+      {widths.map((w, c) => (
+        <td key={c} className="px-4 py-3">
+          <div className={`h-3.5 animate-pulse rounded bg-gray-200 ${w}`} />
+        </td>
+      ))}
+    </tr>
+  ));
+}
+
 /* ---------------- Root App ---------------- */
 function App() {
   const [viewMode, setViewMode] = useState(() =>
     window.location.pathname === '/track' ? 'track' : 'app'
   );
-  const [session, setSession] = useState(() => {
-    try {
-      const token = localStorage.getItem(TOKEN_KEY);
-      const user = JSON.parse(localStorage.getItem(USER_KEY) || 'null');
-      return token && user ? { token, user } : null;
-    } catch {
-      return null;
-    }
-  });
+  // undefined = still checking the cookie session, null = signed out, { user } = signed in.
+  const [session, setSession] = useState(undefined);
+
+  useEffect(() => {
+    // Remove any token or profile left behind by the previous version of the app.
+    localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(USER_KEY);
+    let cancelled = false;
+    (async () => {
+      // Render's free tier can be slow to wake up: retry network and timeout errors, but not a 401.
+      for (let attempt = 1; attempt <= 3; attempt += 1) {
+        try {
+          const me = await api('/api/me');
+          if (!cancelled) setSession({ user: me });
+          return;
+        } catch (err) {
+          if (err.status === 401) break;
+          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
+        }
+      }
+      if (!cancelled) setSession(null);
+    })();
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const onPopState = () => setViewMode(window.location.pathname === '/track' ? 'track' : 'app');
@@ -3666,37 +3844,30 @@ function App() {
   };
 
   const handleLogin = (data) => {
-    const user = { user_id: data.user_id, role: data.role, name: data.name || data.user_id };
-    localStorage.setItem(TOKEN_KEY, data.token);
-    localStorage.setItem(USER_KEY, JSON.stringify(user));
-    setSession({ token: data.token, user });
+    const user = {
+      user_id: data.user_id, role: data.role, name: data.name || data.user_id,
+      email: data.email || '', phone: data.phone || '', designation: data.designation || '',
+    };
+    setSession({ user }); // the session cookie was set by the server
   };
 
   const handleUpdateUser = (patch) => {
-    setSession((prev) => {
-      if (!prev) return prev;
-      const nextUser = { ...prev.user, ...patch };
-      localStorage.setItem(USER_KEY, JSON.stringify(nextUser));
-      return { ...prev, user: nextUser };
-    });
+    setSession((prev) => (prev ? { ...prev, user: { ...prev.user, ...patch } } : prev));
   };
 
-  const handleRefreshToken = (freshToken) => {
-    localStorage.setItem(TOKEN_KEY, freshToken);
-    setSession((prev) => (prev ? { ...prev, token: freshToken } : prev));
-  };
+  // Sessions live in an HttpOnly cookie that the browser refreshes itself. Nothing to store.
+  const handleRefreshToken = () => {};
 
   const handleLogout = useCallback(() => {
-    const currentToken = localStorage.getItem(TOKEN_KEY);
-    if (currentToken) api('/api/logout', { method: 'POST', token: currentToken }).catch(() => {});
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
+    api('/api/logout', { method: 'POST' }).catch(() => {}); // server clears the cookie
     setSession(null);
   }, []);
 
   if (viewMode === 'track') {
     return <CustomerTrackScreen onGoLogin={openAppView} showLoginLink={true} />;
   }
+
+  if (session === undefined) return <AppLoadingShell />;
 
   if (!session) {
     return <LoginScreen onLogin={handleLogin} onOpenTrack={openTrackView} />;
@@ -3731,9 +3902,7 @@ class AppErrorBoundary extends React.Component {
             <button
               type="button"
               onClick={() => {
-                localStorage.removeItem(TOKEN_KEY);
-                localStorage.removeItem(USER_KEY);
-                window.location.reload();
+                api('/api/logout', { method: 'POST' }).catch(() => {}).finally(() => window.location.reload());
               }}
               className="mt-4 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
             >

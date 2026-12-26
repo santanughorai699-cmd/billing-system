@@ -87,10 +87,24 @@ The server sends a Content-Security-Policy that allows scripts only from the app
 
 If a session-replay tool is installed in the hosting dashboard, or added through a browser extension or proxy, remove it there. The CSP blocks it from sending recordings out. Sensitive inputs also carry common masking attributes (`data-private`, `data-clarity-mask`, `data-hj-suppress`, `data-rr-mask`) for tools that honour them.
 
+## Lists, idempotency and backups
+
+- **Paging:** `GET /api/bills?limit=50&offset=0&q=&stage=&item=&worker=` returns one page (default 50, max 200). The total is in the `X-Total-Count` header. `stage` is one of `received`, `in_progress`, `completed`, `due`.
+- **Totals:** `GET /api/bills/summary` returns tab counts and the count, amount and pending sum for the current filters. `GET /api/bills/delivery-alerts?today=YYYY-MM-DD` returns only the reminders that are due.
+- **Idempotency:** `POST /api/bills` and `POST /api/bills/:id/record-payment` accept an `Idempotency-Key` header (8 to 128 letters, digits, `_` or `-`). A repeat with the same key from the same user returns the first successful response and does not run the action again. Failed attempts are not remembered, so they can be retried. Keys expire after 24 hours.
+- **Payments:** a payment is applied only if the bill's advance amount has not changed since it was read, so two payments racing each other cannot overpay.
+- **Backups:** `node scripts/backup.js [outDir]` writes the `users`, `bills` and `work_activity` tables to one JSON file and reads it back to check it. Set `BACKUP_ENCRYPTION_KEY` (at least 16 characters) to encrypt it with AES-256-GCM. The file holds password hashes and phone numbers, so keep the key out of the repository. `.github/workflows/backup.yml` runs this every day at 06:00 IST. It needs the repository secrets `TURSO_DATABASE_URL`, `TURSO_AUTH_TOKEN` and `BACKUP_ENCRYPTION_KEY`, and keeps the artifact for 30 days.
+
 ## Testing
 
 ```bash
 node --test test/security.test.js
+```
+
+The API test starts the real server on a temporary database and checks login, cookies, idempotency, payments, paging, and delivery alerts:
+
+```bash
+node test/api.test.js
 ```
 
 The tests cover the RFC 6238 TOTP vectors, replay protection, the lockout state machine, password hashing (new and legacy formats), secret encryption, and OTP hashing.
@@ -108,5 +122,5 @@ The tests cover the RFC 6238 TOTP vectors, replay protection, the lockout state 
 ## Known limits
 
 - The page compiles JSX in the browser with Babel and loads React from unpkg. That is slow and needs `'unsafe-eval'` in the CSP. For production, precompile the page and serve the bundle from your own domain.
-- The session token is kept in `localStorage`, so any script injected into the page could read it. Keeping third-party scripts out (see above) is the main defence. Moving to an HttpOnly cookie is the next improvement.
+- The session is an HttpOnly cookie (`bbs_session`, SameSite=Lax), so page scripts cannot read it. A script injected into the page could still act for the user while the page is open, so keeping third-party scripts out (see above) remains the main defence.
 - The per-account lockout can be used by an attacker to lock a specific employee out for 10 minutes. That is the trade-off for brute-force protection. An admin can reset the password to clear it.
