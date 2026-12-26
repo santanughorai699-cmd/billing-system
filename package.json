@@ -12,6 +12,7 @@
     "compression": "^1.8.2",
     "express": "^4.19.2",
     "helmet": "^9.0.0",
-    "nodemailer": "^6.9.13"
+    "nodemailer": "^6.9.13",
+    "razorpay": "^2.9.9"
   }
 }
