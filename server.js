@@ -824,7 +824,7 @@ if (!rzp) {
     const pendingNow = Math.max(0, Number(bill.pending) || 0);
     if (pendingNow <= 0) return res.status(400).json({ detail: 'This bill is already fully paid.' });
 
-    const order = await razorpay.orders.create({
+    const order = await rzp.orders.create({
       amount: Math.round(pendingNow * 100),
       currency: 'INR',
       receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
@@ -833,7 +833,7 @@ if (!rzp) {
     res.json({
       orderId: order.id,
       amount: order.amount,
-      keyId: RAZORPAY_KEY_ID,
+      keyId: process.env.RAZORPAY_KEY_ID || '',
       billNo: bill.billNo,
       name: bill.name,
       phone: bill.phone,
