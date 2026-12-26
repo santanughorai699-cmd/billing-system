@@ -807,9 +807,10 @@ app.post('/api/public/submit-utr', ah(async (req, res) => {
 
 // --- Public Customer Razorpay Checkout (Create Order & Verify) ---
 app.post('/api/public/razorpay/create-order', ah(async (req, res) => {
-  if (!razorpay) {
-    return res.status(503).json({ detail: 'Razorpay ekhono configure kora hoyni.' });
-  }
+  const rzp = getRazorpay();
+if (!rzp) {
+  return res.status(503).json({ detail: 'Online payment is not configured yet.' });
+}
   try {
     const billNo = cleanBillNo(req.body.billNo);
     const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -823,7 +824,7 @@ app.post('/api/public/razorpay/create-order', ah(async (req, res) => {
     const pendingNow = Math.max(0, Number(bill.pending) || 0);
     if (pendingNow <= 0) return res.status(400).json({ detail: 'This bill is already fully paid.' });
 
-    const order = await razorpay.orders.create({
+    const order = await rzp.orders.create({
       amount: Math.round(pendingNow * 100),
       currency: 'INR',
       receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
