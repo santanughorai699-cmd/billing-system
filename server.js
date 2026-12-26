@@ -345,7 +345,18 @@ async function initDb() {
       await dbRun(`ALTER TABLE bills ADD COLUMN ${col} ${def}`);
     }
   }
-
+const activityCols = new Set((await dbAll('PRAGMA table_info(work_activity)')).map((c) => c.name));
+  const missingActivityCols = [
+    ['bill_no', "TEXT NOT NULL DEFAULT ''"],
+    ['customer_name', "TEXT NOT NULL DEFAULT ''"],
+    ['target_worker_id', "TEXT NOT NULL DEFAULT ''"],
+    ['target_worker_name', "TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, def] of missingActivityCols) {
+    if (!activityCols.has(col)) {
+      await dbRun(`ALTER TABLE work_activity ADD COLUMN ${col} ${def}`);
+    }
+  }
   await dbRun(
     "UPDATE bills SET work_status = 'completed' WHERE work_completed_by != '' AND (work_status IS NULL OR work_status = '' OR work_status = 'received')"
   );
