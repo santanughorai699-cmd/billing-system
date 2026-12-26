@@ -294,9 +294,12 @@ async function initDb() {
   if (!sessionCols.has('last_seen')) {
     await dbRun('ALTER TABLE sessions ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0');
   }
+
+  const userCols = new Set((await dbAll('PRAGMA table_info(users)')).map((c) => c.name));
   if (!userCols.has('email')) {
     await dbRun("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
   }
+  
   if (!userCols.has('phone')) {
     await dbRun("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
   }
