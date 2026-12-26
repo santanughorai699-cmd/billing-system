@@ -144,6 +144,20 @@ function generateTrackingCode(length = 6) {
   return out;
 }
 
+function formatBillNo(n) {
+  return String(Math.max(1, Number(n) || 1)).padStart(4, '0');
+}
+
+function isUniqueConstraintError(err) {
+  const msg = String(err?.message || err?.code || '').toLowerCase();
+  return (
+    msg.includes('unique') ||
+    msg.includes('constraint') ||
+    msg.includes('sqlite_constraint') ||
+    msg.includes('23505')
+  );
+}
+
 const DEFAULT_MEASUREMENT_FIELDS = [
   'ঝুল', 'ছাতি', 'পে', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'সামনে', 'পিছনে', 'কছ',
 ];
@@ -199,6 +213,32 @@ const dbGet = async (sql, args = []) => (await db.execute({ sql, args })).rows[0
 const dbAll = async (sql, args = []) => (await db.execute({ sql, args })).rows;
 const dbRun = (sql, args = []) => db.execute({ sql, args });
 const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+async function allocateNextBillNo() {
+  const maxRow = await dbGet(
+    "SELECT COALESCE(MAX(CAST(billNo AS INTEGER)), 0) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
+  );
+  const seedNext = Math.max(1, (Number(maxRow?.max_no) || 0) + 1);
+
+  await dbRun(
+    'INSERT OR IGNORE INTO bill_sequences (scope, next_no) VALUES (?, ?)',
+    ['default', seedNext]
+  );
+
+  for (let i = 0; i < 30; i++) {
+    const seq = await dbGet("SELECT next_no FROM bill_sequences WHERE scope = 'default'");
+    const candidateNum = Math.max(seedNext, Number(seq?.next_no) || 1);
+    const bumped = await dbRun(
+      "UPDATE bill_sequences SET next_no = ? WHERE scope = 'default' AND next_no = ?",
+      [candidateNum + 1, seq?.next_no]
+    );
+    if (Number(bumped.rowsAffected) > 0) {
+      return formatBillNo(candidateNum);
+    }
+    await new Promise((r) => setTimeout(r, 5 + Math.floor(Math.random() * 25)));
+  }
+  throw new Error('Could not allocate unique bill number');
+}
 
 async function initDb() {
   await db.executeMultiple(`
@@ -288,6 +328,10 @@ async function initDb() {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, idem_key)
     );
+    CREATE TABLE IF NOT EXISTS bill_sequences (
+      scope TEXT PRIMARY KEY,
+      next_no INTEGER NOT NULL
+    );
   `);
 
   const sessionCols = new Set((await dbAll('PRAGMA table_info(sessions)')).map((c) => c.name));
@@ -308,7 +352,6 @@ async function initDb() {
   if (!userCols.has('email')) {
     await dbRun("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
   }
-  
   if (!userCols.has('phone')) {
     await dbRun("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
   }
@@ -345,7 +388,8 @@ async function initDb() {
       await dbRun(`ALTER TABLE bills ADD COLUMN ${col} ${def}`);
     }
   }
-const activityCols = new Set((await dbAll('PRAGMA table_info(work_activity)')).map((c) => c.name));
+
+  const activityCols = new Set((await dbAll('PRAGMA table_info(work_activity)')).map((c) => c.name));
   const missingActivityCols = [
     ['bill_no', "TEXT NOT NULL DEFAULT ''"],
     ['customer_name', "TEXT NOT NULL DEFAULT ''"],
@@ -357,6 +401,7 @@ const activityCols = new Set((await dbAll('PRAGMA table_info(work_activity)')).m
       await dbRun(`ALTER TABLE work_activity ADD COLUMN ${col} ${def}`);
     }
   }
+
   await dbRun(
     "UPDATE bills SET work_status = 'completed' WHERE work_completed_by != '' AND (work_status IS NULL OR work_status = '' OR work_status = 'received')"
   );
@@ -366,7 +411,27 @@ const activityCols = new Set((await dbAll('PRAGMA table_info(work_activity)')).m
 
   const missingCodeRows = await dbAll("SELECT id FROM bills WHERE tracking_code IS NULL OR tracking_code = ''");
   for (const r of missingCodeRows) {
-    await dbRun('UPDATE bills SET tracking_code = ? WHERE id = ?', [generateTrackingCode(), Number(r.id)]);
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        await dbRun('UPDATE bills SET tracking_code = ? WHERE id = ?', [generateTrackingCode(), Number(r.id)]);
+        break;
+      } catch (err) {
+        if (!isUniqueConstraintError(err) || attempt === 19) throw err;
+      }
+    }
+  }
+
+  try {
+    await dbRun('CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_billno_unique ON bills(LOWER(TRIM(billNo)))');
+  } catch (err) {
+    console.warn('[INIT] Skipped idx_bills_billno_unique (duplicate billNo exists in DB):', err.message);
+  }
+  try {
+    await dbRun(
+      "CREATE UNIQUE INDEX IF NOT EXISTS idx_bills_tracking_code_unique ON bills(UPPER(TRIM(tracking_code))) WHERE tracking_code != ''"
+    );
+  } catch (err) {
+    console.warn('[INIT] Skipped idx_bills_tracking_code_unique (duplicate tracking_code exists in DB):', err.message);
   }
 }
 
@@ -509,7 +574,6 @@ async function createSession(user) {
 
 const revokeSessions = (userId) => dbRun('DELETE FROM sessions WHERE user_id = ?', [userId]);
 
-// The session token lives in an HttpOnly cookie, so page scripts cannot read it.
 function parseCookies(header) {
   const out = {};
   for (const part of String(header || '').split(';')) {
@@ -808,9 +872,9 @@ app.post('/api/public/submit-utr', ah(async (req, res) => {
 // --- Public Customer Razorpay Checkout (Create Order & Verify) ---
 app.post('/api/public/razorpay/create-order', ah(async (req, res) => {
   const rzp = getRazorpay();
-if (!rzp) {
-  return res.status(503).json({ detail: 'Online payment is not configured yet.' });
-}
+  if (!rzp) {
+    return res.status(503).json({ detail: 'Online payment is not configured yet.' });
+  }
   try {
     const billNo = cleanBillNo(req.body.billNo);
     const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -824,7 +888,7 @@ if (!rzp) {
     const pendingNow = Math.max(0, Number(bill.pending) || 0);
     if (pendingNow <= 0) return res.status(400).json({ detail: 'This bill is already fully paid.' });
 
-   const order = await rzp.orders.create({
+    const order = await rzp.orders.create({
       amount: Math.round(pendingNow * 100),
       currency: 'INR',
       receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
@@ -837,7 +901,7 @@ if (!rzp) {
     res.json({
       orderId: order.id,
       amount: order.amount,
-      keyId: process.env.RAZORPAY_KEY_ID || '',
+      keyId: RAZORPAY_KEY_ID,
       billNo: bill.billNo,
       name: bill.name,
       phone: bill.phone,
@@ -892,29 +956,23 @@ app.post('/api/public/razorpay/verify', ah(async (req, res) => {
     return res.status(400).json({ detail: 'Payment signature verification failed.' });
   }
 
-  // Idempotent: if this payment ID was already recorded on this bill, return current state
   if (bill.last_payment_ref === paymentId) {
     await clearFailures(ipKey);
     return res.json(toPublicTrackPayload(bill));
   }
 
-  // Fetch order from Razorpay to verify bill binding and exact paid amount
   const rzpOrder = await rzp.orders.fetch(orderId);
-const orderBillId = String(rzpOrder?.notes?.bill_id || '');
-const orderBillNo = String(rzpOrder?.notes?.bill_no || rzpOrder?.notes?.billNo || '');
+  const orderBillId = String(rzpOrder?.notes?.bill_id || '');
+  const orderBillNo = String(rzpOrder?.notes?.bill_no || rzpOrder?.notes?.billNo || '');
 
-const matchesBill =
-  (orderBillId && orderBillId === String(bill.id)) ||
-  (orderBillNo && orderBillNo === String(bill.billNo));
-console.log('RZ_VERIFY_DEBUG', {
-  billId: bill.id,
-  billNo: bill.billNo,
-  notes: rzpOrder?.notes,
-});
-if (!rzpOrder || !matchesBill) {
-  await recordFailure(ipKey, LIMITS.publicTrackIp);
-  return res.status(400).json({ detail: 'Payment order does not match this bill.' });
-}
+  const matchesBill =
+    (orderBillId && orderBillId === String(bill.id)) ||
+    (orderBillNo && orderBillNo === String(bill.billNo));
+
+  if (!rzpOrder || !matchesBill) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Payment order does not match this bill.' });
+  }
 
   const paidAmount = Math.round(Number(rzpOrder.amount) || 0) / 100;
   if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
@@ -959,7 +1017,7 @@ if (!rzpOrder || !matchesBill) {
   res.json(toPublicTrackPayload(updated));
 }));
 
-// --- Auth (Supports BOTH Username / User ID and Email) ---
+// --- Auth ---
 async function finishLogin(req, res, user) {
   const token = await createSession(user);
   setSessionCookie(req, res, token);
@@ -1342,9 +1400,6 @@ app.delete('/api/users/:id', requireAuth, requireAdmin, ah(async (req, res) => {
 }));
 
 // --- Idempotency ---
-// A repeated POST with the same Idempotency-Key (from the same user) gets the original
-// successful response back instead of running the action again. Failed attempts are
-// forgotten so the user can retry.
 async function runIdempotent(req, res, handler) {
   const raw = req.headers['idempotency-key'];
   if (raw === undefined) {
@@ -1394,7 +1449,7 @@ async function runIdempotent(req, res, handler) {
 }
 
 // --- Bills ---
-function validateBill(body) {
+function validateBill(body, { requireBillNo = true } = {}) {
   const name = String(body.name ?? '').trim();
   const phone = String(body.phone ?? '').trim();
   const billNo = cleanBillNo(body.billNo);
@@ -1405,7 +1460,7 @@ function validateBill(body) {
 
   if (!isValidName(name)) return { error: 'Name must contain only letters and spaces' };
   if (!isValidPhone(phone)) return { error: 'Phone must be 10 digits' };
-  if (!billNo) return { error: 'Bill No is required' };
+  if (requireBillNo && !billNo) return { error: 'Bill No is required' };
   if (!isValidItem(item)) return { error: 'Item must be under 200 characters' };
   if (!isValidDeliveryDate(deliveryDate)) return { error: 'Delivery Date is required' };
   if (!Number.isFinite(amount) || amount < 0 || amount > 100_000_000) return { error: 'Invalid total amount' };
@@ -1449,7 +1504,6 @@ function parseBillFilters(query) {
   };
 }
 
-// Builds the WHERE clause shared by the list, the summary and the CSV export.
 function billWhere(f) {
   const clauses = [];
   const args = [];
@@ -1478,8 +1532,6 @@ const addDays = (ymd, days) => {
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 };
 
-// GET /api/bills?limit=50&offset=0&q=&stage=&item=&worker=
-// Returns one page as an array. X-Total-Count holds the number of matching bills.
 app.get('/api/bills', requireAuth, ah(async (req, res) => {
   const limit = clampInt(req.query.limit, DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE);
   const offset = clampInt(req.query.offset, 0, 0, 1_000_000_000);
@@ -1493,8 +1545,6 @@ app.get('/api/bills', requireAuth, ah(async (req, res) => {
   res.json(rows.map(toBillPayload));
 }));
 
-// GET /api/bills/summary?q=&item=&worker=&stage=
-// counts: unfiltered totals for the tabs. filtered: count/amount/pending for the current view.
 app.get('/api/bills/summary', requireAuth, ah(async (req, res) => {
   const counts = await dbGet(
     `SELECT COUNT(*) AS total,
@@ -1509,7 +1559,6 @@ app.get('/api/bills/summary', requireAuth, ah(async (req, res) => {
     `SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amount, COALESCE(SUM(pending), 0) AS pending FROM bills ${where}`,
     args
   );
-  // Highest all-digit bill number, so the UI can suggest the next one without loading every bill.
   const maxNo = await dbGet(
     "SELECT MAX(CAST(billNo AS INTEGER)) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
   );
@@ -1530,8 +1579,6 @@ app.get('/api/bills/summary', requireAuth, ah(async (req, res) => {
   });
 }));
 
-// GET /api/bills/delivery-alerts?today=YYYY-MM-DD
-// Bills whose delivery reminder is currently due. Small list, so the UI does not need every bill.
 app.get('/api/bills/delivery-alerts', requireAuth, ah(async (req, res) => {
   const today = String(req.query.today ?? '');
   if (!isValidDeliveryDate(today)) return res.status(400).json({ detail: 'today must be a YYYY-MM-DD date' });
@@ -1550,44 +1597,78 @@ app.get('/api/bills/delivery-alerts', requireAuth, ah(async (req, res) => {
 
 app.post('/api/bills', requireAuth, ah((req, res) =>
   runIdempotent(req, res, async (reply) => {
-    const { error, data } = validateBill(req.body);
+    const requestedBillNo = cleanBillNo(req.body.billNo);
+    const { error, data } = validateBill(req.body, { requireBillNo: false });
     if (error) return reply(400, { detail: error });
 
     const now = new Date().toISOString();
-    const trackingCode = generateTrackingCode();
-    const info = await dbRun(
-      'INSERT INTO bills (name, phone, billNo, item, delivery_date, measurements, amount, down, pending, created_at, created_by, tracking_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      [data.name, data.phone, data.billNo, data.item, data.delivery_date, data.measurements, data.amount, data.down, data.pending, now, req.user.user_id, trackingCode]
-    );
-    const createdId = Number(info.lastInsertRowid);
-    await logWorkActivity({
-      billId: createdId,
-      billNo: data.billNo,
-      customerName: data.name,
-      eventType: 'bill_created',
-      actorId: req.user.user_id,
-      actorName: req.user.name,
-    });
-    return reply(201, {
-      id: createdId,
-      ...data,
-      measurements: parseMeasurements(data.measurements),
-      created_at: now,
-      created_by: req.user.user_id,
-      assigned_to: '',
-      assigned_to_name: '',
-      work_status: 'received',
-      work_completed_by: '',
-      work_completed_by_name: '',
-      work_completed_at: '',
-      work_change_requested_to: '',
-      work_change_requested_to_name: '',
-      work_change_requested_by: '',
-      work_change_requested_by_name: '',
-      work_change_requested_at: '',
-      tracking_code: trackingCode,
-      ready_whatsapp_sent: 0,
-    });
+    const maxAttempts = requestedBillNo ? 1 : 40;
+
+    for (let attempt = 0; attempt < maxAttempts; attempt++) {
+      const billNo = requestedBillNo || (await allocateNextBillNo());
+      const trackingCode = generateTrackingCode();
+
+      try {
+        const info = await dbRun(
+          'INSERT INTO bills (name, phone, billNo, item, delivery_date, measurements, amount, down, pending, created_at, created_by, tracking_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [
+            data.name,
+            data.phone,
+            billNo,
+            data.item,
+            data.delivery_date,
+            data.measurements,
+            data.amount,
+            data.down,
+            data.pending,
+            now,
+            req.user.user_id,
+            trackingCode,
+          ]
+        );
+        const createdId = Number(info.lastInsertRowid);
+        await logWorkActivity({
+          billId: createdId,
+          billNo,
+          customerName: data.name,
+          eventType: 'bill_created',
+          actorId: req.user.user_id,
+          actorName: req.user.name,
+        });
+        return reply(201, {
+          id: createdId,
+          ...data,
+          billNo,
+          measurements: parseMeasurements(data.measurements),
+          created_at: now,
+          created_by: req.user.user_id,
+          assigned_to: '',
+          assigned_to_name: '',
+          work_status: 'received',
+          work_completed_by: '',
+          work_completed_by_name: '',
+          work_completed_at: '',
+          work_change_requested_to: '',
+          work_change_requested_to_name: '',
+          work_change_requested_by: '',
+          work_change_requested_by_name: '',
+          work_change_requested_at: '',
+          tracking_code: trackingCode,
+          ready_whatsapp_sent: 0,
+        });
+      } catch (err) {
+        if (isUniqueConstraintError(err)) {
+          if (requestedBillNo) {
+            return reply(409, { detail: `Bill No ${requestedBillNo} already exists.` });
+          }
+          await new Promise((r) => setTimeout(r, 15 + Math.floor(Math.random() * 60)));
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    return reply(409, { detail: 'High billing rush — please retry creating the bill.' });
   })
 ));
 
@@ -1851,8 +1932,6 @@ app.post('/api/bills/:id/record-payment', requireAuth, ah((req, res) =>
     const newPending = Math.max(0, Math.round((amount - newDown) * 100) / 100);
     const nowIso = new Date().toISOString();
 
-    // Applies only if `down` is still the value we read. Two payments racing each
-    // other cannot both pass the due check and overpay.
     const upd = await dbRun(
       `UPDATE bills
        SET down = ?, pending = ?, last_payment_method = ?, last_payment_ref = ?, last_payment_at = ?
@@ -2170,7 +2249,6 @@ app.get('/api/work-stats', requireAuth, requireAdmin, ah(async (_req, res) => {
   res.json(stats);
 }));
 
-// Only owner can delete bills
 app.delete('/api/bills/:id', requireAuth, requireOwner, ah(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
