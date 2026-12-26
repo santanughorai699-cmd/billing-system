@@ -896,10 +896,17 @@ app.post('/api/public/razorpay/verify', ah(async (req, res) => {
 
   // Fetch order from Razorpay to verify bill binding and exact paid amount
   const rzpOrder = await rzp.orders.fetch(orderId);
-  if (!rzpOrder || String(rzpOrder.notes?.bill_id || '') !== String(bill.id)) {
-    await recordFailure(ipKey, LIMITS.publicTrackIp);
-    return res.status(400).json({ detail: 'Payment order does not match this bill.' });
-  }
+const orderBillId = String(rzpOrder?.notes?.bill_id || '');
+const orderBillNo = String(rzpOrder?.notes?.bill_no || rzpOrder?.notes?.billNo || '');
+
+const matchesBill =
+  (orderBillId && orderBillId === String(bill.id)) ||
+  (orderBillNo && orderBillNo === String(bill.billNo));
+
+if (!rzpOrder || !matchesBill) {
+  await recordFailure(ipKey, LIMITS.publicTrackIp);
+  return res.status(400).json({ detail: 'Payment order does not match this bill.' });
+}
 
   const paidAmount = Math.round(Number(rzpOrder.amount) || 0) / 100;
   if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
