@@ -824,10 +824,14 @@ if (!rzp) {
     const pendingNow = Math.max(0, Number(bill.pending) || 0);
     if (pendingNow <= 0) return res.status(400).json({ detail: 'This bill is already fully paid.' });
 
-    const order = await rzp.orders.create({
+   const order = await rzp.orders.create({
       amount: Math.round(pendingNow * 100),
       currency: 'INR',
       receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
+      notes: {
+        bill_id: String(bill.id),
+        bill_no: String(bill.billNo),
+      },
     });
 
     res.json({
@@ -902,7 +906,11 @@ const orderBillNo = String(rzpOrder?.notes?.bill_no || rzpOrder?.notes?.billNo |
 const matchesBill =
   (orderBillId && orderBillId === String(bill.id)) ||
   (orderBillNo && orderBillNo === String(bill.billNo));
-
+console.log('RZ_VERIFY_DEBUG', {
+  billId: bill.id,
+  billNo: bill.billNo,
+  notes: rzpOrder?.notes,
+});
 if (!rzpOrder || !matchesBill) {
   await recordFailure(ipKey, LIMITS.publicTrackIp);
   return res.status(400).json({ detail: 'Payment order does not match this bill.' });
