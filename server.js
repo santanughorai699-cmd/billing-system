@@ -807,64 +807,41 @@ app.post('/api/public/submit-utr', ah(async (req, res) => {
 
 // --- Public Customer Razorpay Checkout (Create Order & Verify) ---
 app.post('/api/public/razorpay/create-order', ah(async (req, res) => {
-  const ip = clientIp(req);
-  const ipKey = `pub-track:${ip}`;
-  const locked = await lockedForMs(ipKey);
-  if (locked) return sendTooMany(res, locked);
-
-  const rzp = getRazorpay();
-  if (!rzp) {
-    return res.status(503).json({ detail: 'Online payment is not configured yet.' });
+  if (!razorpay) {
+    return res.status(503).json({ detail: 'Razorpay ekhono configure kora hoyni.' });
   }
+  try {
+    const billNo = cleanBillNo(req.body.billNo);
+    const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
 
-  const billNo = cleanBillNo(req.body.billNo);
-  const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+    const bill = await dbGet(
+      'SELECT * FROM bills WHERE LOWER(TRIM(billNo)) = LOWER(?) AND UPPER(TRIM(tracking_code)) = ?',
+      [billNo, code]
+    );
+    if (!bill) return res.status(404).json({ detail: 'Bill not found.' });
 
-  if (!billNo || !/^[A-Z0-9]{4,12}$/.test(code)) {
-    await recordFailure(ipKey, LIMITS.publicTrackIp);
-    return res.status(400).json({ detail: 'Invalid Bill Number or Unique Code.' });
+    const pendingNow = Math.max(0, Number(bill.pending) || 0);
+    if (pendingNow <= 0) return res.status(400).json({ detail: 'This bill is already fully paid.' });
+
+    const order = await razorpay.orders.create({
+      amount: Math.round(pendingNow * 100),
+      currency: 'INR',
+      receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
+    });
+
+    res.json({
+      orderId: order.id,
+      amount: order.amount,
+      keyId: RAZORPAY_KEY_ID,
+      billNo: bill.billNo,
+      name: bill.name,
+      phone: bill.phone,
+    });
+  } catch (err) {
+    console.error('[RAZORPAY CREATE ORDER]', err);
+    const detail = err?.error?.description || err?.message || 'Razorpay order create fail koreche.';
+    res.status(502).json({ detail });
   }
-
-  const bill = await dbGet(
-    'SELECT * FROM bills WHERE LOWER(TRIM(billNo)) = LOWER(?) AND UPPER(TRIM(tracking_code)) = ?',
-    [billNo, code]
-  );
-  if (!bill) {
-    await recordFailure(ipKey, LIMITS.publicTrackIp);
-    return res.status(404).json({ detail: 'Bill not found.' });
-  }
-
-  const pendingNow = Math.max(0, Number(bill.pending) || 0);
-  if (pendingNow <= 0) {
-    return res.status(400).json({ detail: 'This bill is already fully paid.' });
-  }
-
-  const amountPaise = Math.round(pendingNow * 100);
-  if (amountPaise < 100) {
-    return res.status(400).json({ detail: 'Minimum online payment amount is ₹1.' });
-  }
-
-  const order = await rzp.orders.create({
-    amount: amountPaise,
-    currency: 'INR',
-    receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
-    notes: {
-      bill_id: String(bill.id),
-      bill_no: String(bill.billNo),
-    },
-  });
-
-  await clearFailures(ipKey);
-  res.json({
-    order_id: order.id,
-    amount: order.amount,
-    currency: order.currency,
-    key_id: RAZORPAY_KEY_ID,
-    billNo: bill.billNo,
-    name: bill.name,
-    phone: bill.phone,
-    merchant_name: UPI_MERCHANT_NAME,
-  });
 }));
 
 app.post('/api/public/razorpay/verify', ah(async (req, res) => {
