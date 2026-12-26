@@ -290,7 +290,10 @@ async function initDb() {
     );
   `);
 
-  const userCols = new Set((await dbAll('PRAGMA table_info(users)')).map((c) => c.name));
+  const sessionCols = new Set((await dbAll('PRAGMA table_info(sessions)')).map((c) => c.name));
+  if (!sessionCols.has('last_seen')) {
+    await dbRun('ALTER TABLE sessions ADD COLUMN last_seen INTEGER NOT NULL DEFAULT 0');
+  }
   if (!userCols.has('email')) {
     await dbRun("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
   }
