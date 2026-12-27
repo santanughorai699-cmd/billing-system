@@ -1957,7 +1957,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     setFormError('');
   }, []);
 
-  // Atomically reserve a unique sequential Bill Number from backend when clicking "+ Create New"
+  // Atomically hold a unique sequential Bill Number (5-min auto-expiry)
   const openCreateBillModal = useCallback(async () => {
     resetForm();
     setShowBillModal(true);
@@ -1971,6 +1971,17 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       setReservingBillNo(false);
     }
   }, [resetForm, request]);
+
+  // Instantly release held Bill Number if cancelled/closed without saving
+  const closeBillModal = useCallback(() => {
+    if (!editingId && formData.billNo) {
+      api('/api/bills/release-number', {
+        method: 'POST',
+        body: { billNo: formData.billNo },
+      }).catch(() => {});
+    }
+    setShowBillModal(false);
+  }, [editingId, formData.billNo]);
 
   // Keyboard shortcuts: Ctrl+K (search), Alt+N (new bill), Esc (close modals)
   useEffect(() => {
@@ -3239,11 +3250,11 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
       {/* Create / Edit Bill Modal */}
       {showBillModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setShowBillModal(false)}>
+        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={closeBillModal}>
           <div onClick={(e) => e.stopPropagation()} className={`pop-in relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border shadow-2xl ${cardBg}`}>
             <div className={`sticky top-0 z-10 flex items-center justify-between border-b px-6 py-4 ${cardBg} ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
               <h2 className="text-lg font-bold">{editingId ? 'Edit Bill' : 'Create New Bill'}</h2>
-              <button type="button" onClick={() => setShowBillModal(false)} className="rounded-lg p-1 text-sm opacity-60 hover:opacity-100">✕</button>
+              <button type="button" onClick={closeBillModal} className="rounded-lg p-1 text-sm opacity-60 hover:opacity-100">✕</button>
             </div>
 
             <form onSubmit={handleSaveBill} className="space-y-4 p-6">
@@ -3363,7 +3374,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
               </div>
 
               <div className="flex items-center justify-between pt-3">
-                <button type="button" onClick={() => setShowBillModal(false)} className="rounded-lg px-4 py-2 text-sm font-semibold text-violet-600 hover:bg-violet-50">Cancel</button>
+                <button type="button" onClick={closeBillModal} className="rounded-lg px-4 py-2 text-sm font-semibold text-violet-600 hover:bg-violet-50">Cancel</button>
                 <button type="submit" disabled={reservingBillNo} className="rounded-xl bg-violet-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-violet-700 disabled:opacity-60">
                   {editingId ? '✓ Update Bill' : '✓ Save Bill'}
                 </button>
