@@ -685,15 +685,14 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
           code: cleanCode,
         },
       });
-       
 
       const options = {
-       key: order.keyId || order.key_id,
+        key: order.keyId || order.key_id,
         amount: order.amount,
         currency: order.currency || 'INR',
-        name: order.merchant_name || 'Kalyani Embroidery',
+        name: 'Kalyani Embroidery',
         description: `Bill #${result.billNo} — Due Payment`,
-       order_id: order.orderId || order.order_id,
+        order_id: order.orderId || order.order_id,
         prefill: {
           name: order.name || result.name || '',
           contact: order.phone || '',
@@ -1004,20 +1003,20 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                     </div>
                   )}
                   <p className="mt-0.5 text-[11px] text-gray-500">
-                    {result.razorpay_enabled ? 'Or scan QR / pay manually via UPI app' : 'Scan QR or tap below to open UPI app'} ({result.merchant_name || 'Kalyani Embroidery'}).
+                    {result.razorpay_enabled ? 'Or scan QR / pay manually via UPI app' : 'Scan QR or tap below to open UPI app'} (Kalyani Embroidery).
                   </p>
                   {result.upi_id ? (
                     <>
                       <div className="mt-3 flex justify-center">
                         <UpiQrBox
                           upiId={result.upi_id}
-                          merchantName={result.merchant_name || 'Kalyani Embroidery'}
+                          merchantName="Kalyani Embroidery"
                           amount={result.pending}
                           note={`Bill #${result.billNo} Due`}
                         />
                       </div>
                       <a
-                        href={`upi://pay?pa=${encodeURIComponent(result.upi_id)}&pn=${encodeURIComponent(result.merchant_name || 'Kalyani Embroidery')}&am=${encodeURIComponent(Number(result.pending).toFixed(2))}&tn=${encodeURIComponent(`Bill #${result.billNo}`)}&cu=INR`}
+                        href={`upi://pay?pa=${encodeURIComponent(result.upi_id)}&pn=${encodeURIComponent('Kalyani Embroidery')}&am=${encodeURIComponent(Number(result.pending).toFixed(2))}&tn=${encodeURIComponent(`Bill #${result.billNo}`)}&cu=INR`}
                         className="mt-3 inline-flex w-full items-center justify-center rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
                       >
                         📲 Pay ₹{result.pending} in UPI App
