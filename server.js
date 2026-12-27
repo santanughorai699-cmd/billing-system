@@ -287,6 +287,10 @@ async function initDb() {
       created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, idem_key)
     );
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
   `);
 
   const sessionCols = new Set((await dbAll('PRAGMA table_info(sessions)')).map((c) => c.name));
@@ -367,6 +371,16 @@ async function initDb() {
   const missingCodeRows = await dbAll("SELECT id FROM bills WHERE tracking_code IS NULL OR tracking_code = ''");
   for (const r of missingCodeRows) {
     await dbRun('UPDATE bills SET tracking_code = ? WHERE id = ?', [generateTrackingCode(), Number(r.id)]);
+  }
+
+  // Initialize atomic bill number counter if not present
+  const counterRow = await dbGet("SELECT value FROM app_settings WHERE key = 'next_bill_no'");
+  if (!counterRow) {
+    const maxRow = await dbGet(
+      "SELECT MAX(CAST(billNo AS INTEGER)) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
+    );
+    const startNo = (Number(maxRow?.max_no) || 0) + 1;
+    await dbRun("INSERT INTO app_settings (key, value) VALUES ('next_bill_no', ?)", [String(startNo)]);
   }
 }
 
@@ -1345,13 +1359,17 @@ async function runIdempotent(req, res, handler) {
   }
 }
 
-// --- Bills ---
-async function getNextBillNo() {
-  const row = await dbGet(
-    "SELECT MAX(CAST(billNo AS INTEGER)) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
-  );
-  const next = (Number(row?.max_no) || 0) + 1;
-  return String(next).padStart(4, '0');
+// --- Atomic Bill Number Counter & Bills ---
+async function reserveNextBillNo() {
+  const res = await db.execute({
+    sql: `UPDATE app_settings
+          SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
+          WHERE key = 'next_bill_no'
+          RETURNING CAST(value AS INTEGER) - 1 AS reserved_no`,
+    args: [],
+  });
+  const num = Number(res.rows[0]?.reserved_no) || 1;
+  return String(num).padStart(4, '0');
 }
 
 function validateBill(body, { requireBillNo = false } = {}) {
@@ -1437,6 +1455,32 @@ const addDays = (ymd, days) => {
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 };
 
+// Reserve a unique sequential Bill Number immediately when opening "Create New"
+app.post('/api/bills/reserve-number', requireAuth, ah(async (_req, res) => {
+  const billNo = await reserveNextBillNo();
+  res.json({ billNo });
+}));
+
+// Owner Control Panel: Get current next Bill Number
+app.get('/api/settings/bill-counter', requireAuth, requireOwner, ah(async (_req, res) => {
+  const row = await dbGet("SELECT value FROM app_settings WHERE key = 'next_bill_no'");
+  const nextNo = Number(row?.value) || 1;
+  res.json({ nextBillNo: nextNo, formatted: String(nextNo).padStart(4, '0') });
+}));
+
+// Owner Control Panel: Set next Bill Number (all future bills count from here)
+app.put('/api/settings/bill-counter', requireAuth, requireOwner, ah(async (req, res) => {
+  const nextNo = Math.trunc(Number(req.body.nextBillNo));
+  if (!Number.isFinite(nextNo) || nextNo < 1 || nextNo > 99999999) {
+    return res.status(400).json({ detail: 'Enter a valid number (1 or higher).' });
+  }
+  await dbRun(
+    "INSERT INTO app_settings (key, value) VALUES ('next_bill_no', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    [String(nextNo)]
+  );
+  res.json({ nextBillNo: nextNo, formatted: String(nextNo).padStart(4, '0') });
+}));
+
 app.get('/api/bills', requireAuth, ah(async (req, res) => {
   const limit = clampInt(req.query.limit, DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE);
   const offset = clampInt(req.query.offset, 0, 0, 1_000_000_000);
@@ -1505,9 +1549,9 @@ app.post('/api/bills', requireAuth, ah((req, res) =>
     const { error, data } = validateBill(req.body, { requireBillNo: false });
     if (error) return reply(400, { detail: error });
 
-    // Only Owner can provide a custom Bill No; everyone else gets backend auto-generated Bill No
-    if (req.user.role !== 'owner' || !data.billNo) {
-      data.billNo = await getNextBillNo();
+    // Use reserved billNo if provided, otherwise reserve atomically now
+    if (!data.billNo) {
+      data.billNo = await reserveNextBillNo();
     }
 
     const now = new Date().toISOString();
@@ -1561,8 +1605,8 @@ app.put('/api/bills/:id', requireAuth, ah(async (req, res) => {
   );
   if (!existing) return res.status(404).json({ detail: 'Bill not found' });
 
-  // Only Owner can edit Bill No; for everyone else keep the existing Bill No
-  const finalBillNo = req.user.role === 'owner' && data.billNo ? data.billNo : existing.billNo;
+  // Bill No cannot be edited on existing bills; keep original Bill No
+  const finalBillNo = existing.billNo;
   data.billNo = finalBillNo;
 
   const dateChanged = (existing.delivery_date || '') !== data.delivery_date;
