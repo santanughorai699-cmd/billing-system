@@ -46,6 +46,7 @@ const OTP_RESEND_COOLDOWN_MS = 60_000;
 const OTP_MAX_ATTEMPTS = 5;
 const MIN_PASSWORD = 8;
 const MAX_PASSWORD = 128;
+const BILL_HOLD_TTL_MS = 5 * MINUTE;
 
 const SESSION_COOKIE = 'bbs_session';
 const IDEM_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
@@ -291,6 +292,11 @@ async function initDb() {
       key TEXT PRIMARY KEY,
       value TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS bill_reservations (
+      bill_no INTEGER PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      expires_at INTEGER NOT NULL
+    );
   `);
 
   const sessionCols = new Set((await dbAll('PRAGMA table_info(sessions)')).map((c) => c.name));
@@ -373,7 +379,6 @@ async function initDb() {
     await dbRun('UPDATE bills SET tracking_code = ? WHERE id = ?', [generateTrackingCode(), Number(r.id)]);
   }
 
-  // Initialize atomic bill number counter if not present
   const counterRow = await dbGet("SELECT value FROM app_settings WHERE key = 'next_bill_no'");
   if (!counterRow) {
     const maxRow = await dbGet(
@@ -563,6 +568,7 @@ async function purgeExpired() {
   await dbRun('DELETE FROM work_activity WHERE created_at < ?', [new Date(now - 30 * DAY).toISOString()]);
   await dbRun('DELETE FROM idempotency_keys WHERE created_at < ?', [now - DAY]);
   await dbRun('DELETE FROM idempotency_keys WHERE status = 0 AND created_at < ?', [now - 5 * MINUTE]);
+  await dbRun('DELETE FROM bill_reservations WHERE expires_at <= ?', [now]);
 }
 
 // --- Email (OTP) ---
@@ -1359,17 +1365,40 @@ async function runIdempotent(req, res, handler) {
   }
 }
 
-// --- Atomic Bill Number Counter & Bills ---
-async function reserveNextBillNo() {
-  const res = await db.execute({
-    sql: `UPDATE app_settings
-          SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)
-          WHERE key = 'next_bill_no'
-          RETURNING CAST(value AS INTEGER) - 1 AS reserved_no`,
-    args: [],
-  });
-  const num = Number(res.rows[0]?.reserved_no) || 1;
-  return String(num).padStart(4, '0');
+// --- Smart Hold & Release Bill Number System ---
+async function getBillFloor() {
+  const settingRow = await dbGet("SELECT value FROM app_settings WHERE key = 'next_bill_no'");
+  const configuredStart = Number(settingRow?.value) || 1;
+  const maxRow = await dbGet(
+    "SELECT MAX(CAST(billNo AS INTEGER)) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
+  );
+  const nextAfterSaved = (Number(maxRow?.max_no) || 0) + 1;
+  return Math.max(configuredStart, nextAfterSaved);
+}
+
+async function reserveNextBillNo(userId) {
+  const now = Date.now();
+  await dbRun('DELETE FROM bill_reservations WHERE expires_at <= ?', [now]);
+  const floor = await getBillFloor();
+  const activeHolds = new Set(
+    (await dbAll('SELECT bill_no FROM bill_reservations WHERE expires_at > ?', [now]))
+      .map((r) => Number(r.bill_no))
+  );
+
+  let candidate = floor;
+  for (let tries = 0; tries < 50; tries++) {
+    while (activeHolds.has(candidate)) candidate++;
+    const ins = await dbRun(
+      'INSERT OR IGNORE INTO bill_reservations (bill_no, user_id, expires_at) VALUES (?, ?, ?)',
+      [candidate, userId, now + BILL_HOLD_TTL_MS]
+    );
+    if (Number(ins.rowsAffected) > 0) {
+      return String(candidate).padStart(4, '0');
+    }
+    activeHolds.add(candidate);
+    candidate++;
+  }
+  return String(candidate).padStart(4, '0');
 }
 
 function validateBill(body, { requireBillNo = false } = {}) {
@@ -1455,16 +1484,24 @@ const addDays = (ymd, days) => {
   return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
 };
 
-// Reserve a unique sequential Bill Number immediately when opening "Create New"
-app.post('/api/bills/reserve-number', requireAuth, ah(async (_req, res) => {
-  const billNo = await reserveNextBillNo();
+// Temporarily hold a unique sequential Bill Number (5-min auto-expiry)
+app.post('/api/bills/reserve-number', requireAuth, ah(async (req, res) => {
+  const billNo = await reserveNextBillNo(req.user.user_id);
   res.json({ billNo });
+}));
+
+// Instantly release held Bill Number when modal is cancelled/closed
+app.post('/api/bills/release-number', requireAuth, ah(async (req, res) => {
+  const num = Number(String(req.body.billNo ?? '').trim());
+  if (Number.isInteger(num) && num > 0) {
+    await dbRun('DELETE FROM bill_reservations WHERE bill_no = ? AND user_id = ?', [num, req.user.user_id]);
+  }
+  res.json({ ok: true });
 }));
 
 // Owner Control Panel: Get current next Bill Number
 app.get('/api/settings/bill-counter', requireAuth, requireOwner, ah(async (_req, res) => {
-  const row = await dbGet("SELECT value FROM app_settings WHERE key = 'next_bill_no'");
-  const nextNo = Number(row?.value) || 1;
+  const nextNo = await getBillFloor();
   res.json({ nextBillNo: nextNo, formatted: String(nextNo).padStart(4, '0') });
 }));
 
@@ -1478,6 +1515,7 @@ app.put('/api/settings/bill-counter', requireAuth, requireOwner, ah(async (req, 
     "INSERT INTO app_settings (key, value) VALUES ('next_bill_no', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
     [String(nextNo)]
   );
+  await dbRun('DELETE FROM bill_reservations WHERE bill_no < ?', [nextNo]);
   res.json({ nextBillNo: nextNo, formatted: String(nextNo).padStart(4, '0') });
 }));
 
@@ -1549,9 +1587,29 @@ app.post('/api/bills', requireAuth, ah((req, res) =>
     const { error, data } = validateBill(req.body, { requireBillNo: false });
     if (error) return reply(400, { detail: error });
 
-    // Use reserved billNo if provided, otherwise reserve atomically now
-    if (!data.billNo) {
-      data.billNo = await reserveNextBillNo();
+    // Smart Save: use held number if still free; otherwise assign next free number automatically
+    let finalBillNo = data.billNo;
+    const requestedNum = /^\d+$/.test(finalBillNo) ? Number(finalBillNo) : null;
+
+    if (requestedNum) {
+      const alreadySaved = await dbGet(
+        "SELECT 1 FROM bills WHERE CAST(billNo AS INTEGER) = ? AND billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*' LIMIT 1",
+        [requestedNum]
+      );
+      const heldByOther = await dbGet(
+        'SELECT 1 FROM bill_reservations WHERE bill_no = ? AND user_id != ? AND expires_at > ?',
+        [requestedNum, req.user.user_id, Date.now()]
+      );
+      if (alreadySaved || heldByOther) {
+        finalBillNo = await reserveNextBillNo(req.user.user_id);
+      }
+    } else {
+      finalBillNo = await reserveNextBillNo(req.user.user_id);
+    }
+
+    data.billNo = finalBillNo;
+    if (/^\d+$/.test(finalBillNo)) {
+      await dbRun('DELETE FROM bill_reservations WHERE bill_no = ?', [Number(finalBillNo)]);
     }
 
     const now = new Date().toISOString();
@@ -1605,7 +1663,6 @@ app.put('/api/bills/:id', requireAuth, ah(async (req, res) => {
   );
   if (!existing) return res.status(404).json({ detail: 'Bill not found' });
 
-  // Bill No cannot be edited on existing bills; keep original Bill No
   const finalBillNo = existing.billNo;
   data.billNo = finalBillNo;
 
