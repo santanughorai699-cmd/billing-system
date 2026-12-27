@@ -236,248 +236,6 @@ const getLocalDateKey = (d = new Date()) => [
   String(d.getDate()).padStart(2, '0'),
 ].join('-');
 
-function buildQrMatrix(text) {
-  const utf8 = Array.from(new TextEncoder().encode(String(text || '')));
-  if (utf8.length === 0) return null;
-  const capacities = [0, 19, 34, 55, 80, 108, 136, 156, 194, 232, 274];
-  const sizes = [0, 21, 25, 29, 33, 37, 41, 45, 49, 53, 57];
-  const rsTable = [
-    null,
-    [1, 1, 19, 0, 0, 7],
-    [1, 1, 34, 0, 0, 10],
-    [1, 1, 55, 0, 0, 15],
-    [1, 1, 80, 0, 0, 20],
-    [1, 1, 108, 0, 0, 26],
-    [2, 2, 68, 0, 0, 18],
-    [2, 2, 78, 0, 0, 20],
-    [2, 2, 97, 0, 0, 24],
-    [2, 2, 116, 0, 0, 30],
-    [4, 2, 68, 2, 69, 18],
-  ];
-  let ver = 0;
-  for (let v = 1; v <= 10; v++) {
-    const ccBits = v < 10 ? 8 : 16;
-    if (4 + ccBits + utf8.length * 8 <= capacities[v] * 8) { ver = v; break; }
-  }
-  if (!ver) return null;
-
-  const bits = [];
-  const pushBits = (val, len) => { for (let i = len - 1; i >= 0; i--) bits.push((val >>> i) & 1); };
-  pushBits(0b0100, 4);
-  pushBits(utf8.length, ver < 10 ? 8 : 16);
-  for (const b of utf8) pushBits(b, 8);
-
-  const totalDataBits = capacities[ver] * 8;
-  const termLen = Math.min(4, totalDataBits - bits.length);
-  if (termLen > 0) pushBits(0, termLen);
-  while (bits.length % 8 !== 0) bits.push(0);
-
-  const padBytes = [0xec, 0x11];
-  let pIdx = 0;
-  while (bits.length < totalDataBits) { pushBits(padBytes[pIdx % 2], 8); pIdx++; }
-
-  const dataCW = [];
-  for (let i = 0; i < bits.length; i += 8) {
-    let byte = 0;
-    for (let j = 0; j < 8; j++) byte = (byte << 1) | bits[i + j];
-    dataCW.push(byte);
-  }
-
-  const exp = new Array(512);
-  const log = new Array(256);
-  let x = 1;
-  for (let i = 0; i < 255; i++) { exp[i] = x; log[x] = i; x <<= 1; if (x & 0x100) x ^= 0x11d; }
-  for (let i = 255; i < 512; i++) exp[i] = exp[i - 255];
-  const gfMul = (a, b) => (a === 0 || b === 0 ? 0 : exp[(log[a] + log[b]) % 255]);
-  const rsGenPoly = (ecLen) => {
-    let poly = [1];
-    for (let i = 0; i < ecLen; i++) {
-      const next = new Array(poly.length + 1).fill(0);
-      for (let j = 0; j < poly.length; j++) {
-        next[j] ^= poly[j];
-        next[j + 1] ^= gfMul(poly[j], exp[i]);
-      }
-      poly = next;
-    }
-    return poly;
-  };
-  const rsEncode = (msg, ecLen) => {
-    const gen = rsGenPoly(ecLen);
-    const ecc = new Array(ecLen).fill(0);
-    for (let i = 0; i < msg.length; i++) {
-      const factor = msg[i] ^ ecc[0];
-      ecc.shift();
-      ecc.push(0);
-      for (let j = 0; j < ecLen; j++) ecc[j] ^= gfMul(gen[j + 1], factor);
-    }
-    return ecc;
-  };
-
-  const [, g1Count, g1Len, g2Count, g2Len, ecPerBlock] = rsTable[ver];
-  const blocksData = [], blocksEcc = [];
-  let offset = 0;
-  for (let g = 0; g < 2; g++) {
-    const cnt = g === 0 ? g1Count : g2Count;
-    const len = g === 0 ? g1Len : g2Len;
-    for (let b = 0; b < cnt; b++) {
-      const slice = dataCW.slice(offset, offset + len);
-      offset += len;
-      blocksData.push(slice);
-      blocksEcc.push(rsEncode(slice, ecPerBlock));
-    }
-  }
-
-  const interleaved = [];
-  const maxDataLen = Math.max(g1Len, g2Len || 0);
-  for (let i = 0; i < maxDataLen; i++) for (const blk of blocksData) if (i < blk.length) interleaved.push(blk[i]);
-  for (let i = 0; i < ecPerBlock; i++) for (const ecc of blocksEcc) if (i < ecc.length) interleaved.push(ecc[i]);
-
-  const finalBits = [];
-  for (const cw of interleaved) for (let i = 7; i >= 0; i--) finalBits.push((cw >>> i) & 1);
-  const remBits = [0, 0, 7, 7, 7, 7, 7, 0, 0, 0, 0][ver] || 0;
-  for (let i = 0; i < remBits; i++) finalBits.push(0);
-
-  const n = sizes[ver];
-  const grid = Array.from({ length: n }, () => new Array(n).fill(null));
-  const reserved = Array.from({ length: n }, () => new Array(n).fill(false));
-
-  const placeFinder = (r0, c0) => {
-    for (let r = -1; r <= 7; r++) {
-      for (let c = -1; c <= 7; c++) {
-        const rr = r0 + r, cc = c0 + c;
-        if (rr < 0 || rr >= n || cc < 0 || cc >= n) continue;
-        const inBox = r >= 0 && r <= 6 && c >= 0 && c <= 6;
-        const border = r === 0 || r === 6 || c === 0 || c === 6;
-        const center = r >= 2 && r <= 4 && c >= 2 && c <= 4;
-        grid[rr][cc] = inBox && (border || center) ? 1 : 0;
-        reserved[rr][cc] = true;
-      }
-    }
-  };
-  placeFinder(0, 0); placeFinder(0, n - 7); placeFinder(n - 7, 0);
-
-  for (let i = 8; i < n - 8; i++) {
-    const val = i % 2 === 0 ? 1 : 0;
-    grid[6][i] = val; reserved[6][i] = true;
-    grid[i][6] = val; reserved[i][6] = true;
-  }
-  grid[n - 8][8] = 1; reserved[n - 8][8] = true;
-
-  const alignCenters = { 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42], 9: [6, 26, 46], 10: [6, 28, 50] };
-  if (ver >= 2) {
-    for (const r of alignCenters[ver]) {
-      for (const c of alignCenters[ver]) {
-        if (reserved[r][c]) continue;
-        for (let dr = -2; dr <= 2; dr++) for (let dc = -2; dc <= 2; dc++) {
-          const mDr = Math.abs(dr), mDc = Math.abs(dc);
-          grid[r + dr][c + dc] = (mDr === 2 || mDc === 2 || (dr === 0 && dc === 0)) ? 1 : 0;
-          reserved[r + dr][c + dc] = true;
-        }
-      }
-    }
-  }
-  for (let i = 0; i < 9; i++) { if (i < n) { reserved[8][i] = true; reserved[i][8] = true; } }
-  for (let i = 0; i < 8; i++) { reserved[8][n - 1 - i] = true; reserved[n - 1 - i][8] = true; }
-  if (ver >= 7) {
-    for (let i = 0; i < 6; i++) for (let j = 0; j < 3; j++) { reserved[n - 11 + j][i] = true; reserved[i][n - 11 + j] = true; }
-  }
-
-  let bitIdx = 0, upward = true;
-  for (let col = n - 1; col >= 1; col -= 2) {
-    if (col === 6) col = 5;
-    for (let count = 0; count < n; count++) {
-      const row = upward ? (n - 1 - count) : count;
-      for (const c of [col, col - 1]) {
-        if (!reserved[row][c]) grid[row][c] = bitIdx < finalBits.length ? finalBits[bitIdx++] : 0;
-      }
-    }
-    upward = !upward;
-  }
-
-  const maskFns = [
-    (r, c) => (r + c) % 2 === 0,
-    (r) => r % 2 === 0,
-    (_, c) => c % 3 === 0,
-    (r, c) => (r + c) % 3 === 0,
-    (r, c) => (Math.floor(r / 2) + Math.floor(c / 3)) % 2 === 0,
-    (r, c) => ((r * c) % 2) + ((r * c) % 3) === 0,
-    (r, c) => (((r * c) % 2) + ((r * c) % 3)) % 2 === 0,
-    (r, c) => (((r + c) % 2) + ((r * c) % 3)) % 2 === 0,
-  ];
-  const writeFormat = (g, maskId) => {
-    const d = (0b01 << 3) | maskId;
-    let rem = d << 10;
-    const poly = 0x537;
-    for (let i = 14; i >= 10; i--) if ((rem >>> i) & 1) rem ^= poly << (i - 10);
-    const fmt = ((d << 10) | rem) ^ 0x5412;
-    const fmtBit = (idx) => (fmt >>> (14 - idx)) & 1;
-    const tlCoords = [[8,0],[8,1],[8,2],[8,3],[8,4],[8,5],[8,7],[8,8],[7,8],[5,8],[4,8],[3,8],[2,8],[1,8],[0,8]];
-    for (let i = 0; i < 15; i++) { const [r, c] = tlCoords[i]; g[r][c] = fmtBit(i); }
-    for (let i = 0; i < 7; i++) g[n - 1 - i][8] = fmtBit(i);
-    for (let i = 7; i < 15; i++) g[8][n - 15 + i] = fmtBit(i);
-  };
-  if (ver >= 7) {
-    let rem = ver << 12;
-    const vPoly = 0x1f25;
-    for (let i = 17; i >= 12; i--) if ((rem >>> i) & 1) rem ^= vPoly << (i - 12);
-    const vInfo = (ver << 12) | rem;
-    for (let i = 0; i < 18; i++) {
-      const bit = (vInfo >>> i) & 1;
-      const r = Math.floor(i / 3), c = n - 11 + (i % 3);
-      grid[r][c] = bit; grid[c][r] = bit;
-    }
-  }
-
-  let bestGrid = null, bestScore = Infinity;
-  for (let m = 0; m < 8; m++) {
-    const candidate = grid.map((row, r) => row.map((cell, c) => (reserved[r][c] ? cell : (cell ^ (maskFns[m](r, c) ? 1 : 0)))));
-    writeFormat(candidate, m);
-    let penalty = 0;
-    for (let r = 0; r < n; r++) {
-      let run = 1;
-      for (let c = 1; c < n; c++) { if (candidate[r][c] === candidate[r][c - 1]) run++; else { if (run >= 5) penalty += 3 + (run - 5); run = 1; } }
-      if (run >= 5) penalty += 3 + (run - 5);
-    }
-    for (let c = 0; c < n; c++) {
-      let run = 1;
-      for (let r = 1; r < n; r++) { if (candidate[r][c] === candidate[r - 1][c]) run++; else { if (run >= 5) penalty += 3 + (run - 5); run = 1; } }
-      if (run >= 5) penalty += 3 + (run - 5);
-    }
-    for (let r = 0; r < n - 1; r++) for (let c = 0; c < n - 1; c++) {
-      const v = candidate[r][c];
-      if (v === candidate[r][c + 1] && v === candidate[r + 1][c] && v === candidate[r + 1][c + 1]) penalty += 3;
-    }
-    let darkCount = 0;
-    for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (candidate[r][c]) darkCount++;
-    penalty += Math.floor(Math.abs((darkCount * 100) / (n * n) - 50) / 5) * 10;
-    if (penalty < bestScore) { bestScore = penalty; bestGrid = candidate; }
-  }
-  return bestGrid;
-}
-
-function UpiQrBox({ upiId, merchantName = 'Kalyani Embroidery', amount, note = '' }) {
-  const cleanUpi = String(upiId || '').trim();
-  const numAmt = Number(amount) || 0;
-  if (!cleanUpi || numAmt <= 0) return null;
-  const uri = `upi://pay?pa=${encodeURIComponent(cleanUpi)}&pn=${encodeURIComponent(merchantName)}&am=${encodeURIComponent(numAmt.toFixed(2))}&tn=${encodeURIComponent(note || 'Kalyani Embroidery Bill')}&cu=INR`;
-  const matrix = buildQrMatrix(uri);
-  if (!matrix) return null;
-  const n = matrix.length;
-  return (
-    <div className="flex flex-col items-center gap-2 rounded-xl border border-gray-200 bg-white p-3 text-gray-900">
-      <svg viewBox={`0 0 ${n + 4} ${n + 4}`} width="168" height="168" className="rounded-lg bg-white" role="img" aria-label="UPI Payment QR Code">
-        <rect x="0" y="0" width={n + 4} height={n + 4} fill="#ffffff" />
-        {matrix.map((row, r) =>
-          row.map((cell, c) =>
-            cell ? <rect key={`${r}-${c}`} x={c + 2} y={r + 2} width="1" height="1" fill="#111827" /> : null
-          )
-        )}
-      </svg>
-      <p className="font-mono text-[11px] font-semibold text-gray-700">{cleanUpi}</p>
-    </div>
-  );
-}
-
 const getBillWorkStage = (bill) => {
   if (bill.work_completed_by) return 'completed';
   if (bill.work_status === 'in_progress') return 'in_progress';
@@ -662,10 +420,7 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
   }, []);
 
   const [justPaidBanner, setJustPaidBanner] = useState(false);
-  const [confirmingCustomerPay, setConfirmingCustomerPay] = useState(false);
   const [razorpayBusy, setRazorpayBusy] = useState(false);
-  const [customerUtr, setCustomerUtr] = useState('');
-  const [utrSubmittedMsg, setUtrSubmittedMsg] = useState('');
 
   const handlePayWithRazorpay = async () => {
     if (!result || Number(result.pending) <= 0 || razorpayBusy) return;
@@ -675,7 +430,6 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
     }
     setRazorpayBusy(true);
     setError('');
-    setUtrSubmittedMsg('');
     try {
       const cleanCode = code.trim().toUpperCase();
       const order = await api('/api/public/razorpay/create-order', {
@@ -734,40 +488,6 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
     } catch (err) {
       setError(err.message || 'Could not start online payment.');
       setRazorpayBusy(false);
-    }
-  };
-
-  const handleCustomerSubmitUtr = async (e) => {
-    e.preventDefault();
-    if (!result || Number(result.pending) <= 0) return;
-    const cleanUtr = customerUtr.trim().replace(/\s+/g, '');
-    if (!/^[A-Za-z0-9]{10,22}$/.test(cleanUtr)) {
-      setError('সঠিক 12-digit UPI UTR / Transaction ID দিন (পেমেন্ট না করে সাবমিট করা যাবে না)।');
-      return;
-    }
-    setConfirmingCustomerPay(true);
-    setError('');
-    setUtrSubmittedMsg('');
-    try {
-      const claimRes = await api('/api/public/submit-utr', {
-        method: 'POST',
-        body: {
-          billNo: result.billNo,
-          code: code.trim().toUpperCase(),
-          utr: cleanUtr,
-        },
-      });
-      setResult((prev) => ({
-        ...prev,
-        pending_verification: true,
-        last_payment_ref: claimRes.utr,
-        last_payment_method: 'UTR_PENDING',
-      }));
-      setUtrSubmittedMsg(`UTR (${claimRes.utr}) দোকানে পাঠানো হয়েছে। দোকান থেকে ব্যাংক/UPI চেক করে কনফার্ম করলেই এখানে "Payment Done" দেখাবে।`);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setConfirmingCustomerPay(false);
     }
   };
 
@@ -987,8 +707,8 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
               {Number(result.pending) > 0 && (
                 <div className="mt-4 rounded-xl border border-violet-200 bg-white p-4 text-center">
                   <p className="text-xs font-bold text-violet-800">💳 Pay Remaining Due (₹{result.pending})</p>
-                  {result.razorpay_enabled && (
-                    <div className="mt-3 mb-3 border-b border-gray-100 pb-3">
+                  {result.razorpay_enabled ? (
+                    <div className="mt-3">
                       <button
                         type="button"
                         onClick={handlePayWithRazorpay}
@@ -997,67 +717,14 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                       >
                         {razorpayBusy ? 'Opening Razorpay…' : `⚡ Pay ₹${result.pending} Online (Razorpay)`}
                       </button>
-                      <p className="mt-1.5 text-[11px] text-gray-500">
-                        UPI, Cards, NetBanking &amp; Wallets · Instant automatic confirmation
+                      <p className="mt-2 text-[11px] text-gray-500">
+                        UPI (QR / Apps), Cards, NetBanking &amp; Wallets · Instant automatic confirmation
                       </p>
                     </div>
-                  )}
-                  <p className="mt-0.5 text-[11px] text-gray-500">
-                    {result.razorpay_enabled ? 'Or scan QR / pay manually via UPI app' : 'Scan QR or tap below to open UPI app'} (Kalyani Embroidery).
-                  </p>
-                  {result.upi_id ? (
-                    <>
-                      <div className="mt-3 flex justify-center">
-                        <UpiQrBox
-                          upiId={result.upi_id}
-                          merchantName="Kalyani Embroidery"
-                          amount={result.pending}
-                          note={`Bill #${result.billNo} Due`}
-                        />
-                      </div>
-                      <a
-                        href={`upi://pay?pa=${encodeURIComponent(result.upi_id)}&pn=${encodeURIComponent('Kalyani Embroidery')}&am=${encodeURIComponent(Number(result.pending).toFixed(2))}&tn=${encodeURIComponent(`Bill #${result.billNo}`)}&cu=INR`}
-                        className="mt-3 inline-flex w-full items-center justify-center rounded-xl bg-emerald-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-emerald-700"
-                      >
-                        📲 Pay ₹{result.pending} in UPI App
-                      </a>
-                    </>
                   ) : (
-                    <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-[11px] text-amber-800">
-                      Shop UPI ID Render environment-e <strong>UPI_ID</strong> set korle ekhane QR &amp; direct UPI pay button chole asbe.
+                    <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
+                      Online payment (Razorpay) is currently unavailable. Please pay at the shop.
                     </p>
-                  )}
-
-                  {(result.pending_verification || utrSubmittedMsg) ? (
-                    <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-left text-xs text-amber-900">
-                      <p className="font-bold">⏳ Payment Verification Pending (দোকান থেকে চেক হচ্ছে)</p>
-                      <p className="mt-1">
-                        {utrSubmittedMsg || `আপনার দেওয়া UTR (${result.last_payment_ref}) যাচাই করা হচ্ছে। দোকান থেকে ব্যাংক/UPI চেক করে কনফার্ম করলে স্বয়ংক্রিয়ভাবে "Payment Done" হয়ে যাবে।`}
-                      </p>
-                    </div>
-                  ) : (
-                    <form onSubmit={handleCustomerSubmitUtr} className="mt-3 space-y-2 border-t border-gray-100 pt-3 text-left">
-                      <label className="block text-[11px] font-semibold text-gray-700">
-                        UPI পেমেন্ট করার পর ১২ সংখ্যার UTR / Transaction ID দিন*:
-                      </label>
-                      <input
-                        type="text"
-                        required
-                        minLength={10}
-                        maxLength={22}
-                        value={customerUtr}
-                        onChange={(e) => setCustomerUtr(e.target.value.replace(/[^A-Za-z0-9]/g, ''))}
-                        placeholder="যেমন: 432198765432 (12-digit UTR)"
-                        className="ref-input font-mono py-1.5 text-xs"
-                      />
-                      <button
-                        type="submit"
-                        disabled={confirmingCustomerPay}
-                        className="w-full rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-bold text-white shadow-xs hover:bg-violet-700 disabled:opacity-60"
-                      >
-                        {confirmingCustomerPay ? 'Submitting UTR…' : '🔍 UTR পাঠান (Verify Payment)'}
-                      </button>
-                    </form>
                   )}
                 </div>
               )}
@@ -1974,7 +1641,7 @@ function SettingsView({
             <div className="space-y-4">
               <div>
                 <h3 className="text-sm font-semibold">Customer Tracking Portal</h3>
-                <p className="mt-1 text-xs opacity-65">Share this link with customers so they can view bill status and pay online via UPI QR.</p>
+                <p className="mt-1 text-xs opacity-65">Share this link with customers so they can view bill status and pay online via Razorpay.</p>
                 <div className="mt-2.5 flex items-center gap-2">
                   <input type="text" readOnly value={trackPortalUrl} className="ref-input font-mono text-xs" />
                   <button
@@ -2158,6 +1825,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [payAmountInput, setPayAmountInput] = useState('');
   const [payMethodInput, setPayMethodInput] = useState('UPI');
   const [recordingPayment, setRecordingPayment] = useState(false);
+  const [staffRazorpayBusy, setStaffRazorpayBusy] = useState(false);
   const [paymentError, setPaymentError] = useState('');
   const [paymentDoneAlert, setPaymentDoneAlert] = useState(null);
 
@@ -2454,8 +2122,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       editingId ? 'Update this bill?' : 'Create this bill?',
       `${formData.name} · Bill #${billNo} will be ${editingId ? 'updated' : 'created'}.`,
       async () => {
-        // A new bill gets one key per form session, so a double-tap or a retry after a network
-        // error cannot create it twice. Edits (PUT) are naturally idempotent.
         const sig = JSON.stringify(payload);
         if (!editingId && (!billCreateKeyRef.current || billCreateKeyRef.current.sig !== sig)) {
           billCreateKeyRef.current = { key: newIdempotencyKey(), sig };
@@ -2535,6 +2201,99 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     setPayAmountInput(String(Math.max(0, Number(bill.pending) || 0)));
     setPayMethodInput('UPI');
     setPaymentError('');
+    setStaffRazorpayBusy(false);
+  };
+
+  const handleStaffRazorpayQr = async () => {
+    if (!paymentBill || Number(paymentBill.pending) <= 0 || staffRazorpayBusy) return;
+    if (!window.Razorpay) {
+      setPaymentError('Razorpay checkout script load hoyni. Page refresh kore abar try korun.');
+      return;
+    }
+    const cleanCode = String(paymentBill.tracking_code || '').trim().toUpperCase();
+    if (!cleanCode) {
+      setPaymentError('Ei bill-er Unique Code nei, tai Razorpay QR generate kora jachhe na.');
+      return;
+    }
+    const bill = paymentBill;
+    setStaffRazorpayBusy(true);
+    setPaymentError('');
+    try {
+      const order = await api('/api/public/razorpay/create-order', {
+        method: 'POST',
+        body: {
+          billNo: bill.billNo,
+          code: cleanCode,
+        },
+      });
+
+      const options = {
+        key: order.keyId || order.key_id,
+        amount: order.amount,
+        currency: order.currency || 'INR',
+        name: 'Kalyani Embroidery',
+        description: `Bill #${bill.billNo} — Due Payment`,
+        order_id: order.orderId || order.order_id,
+        prefill: {
+          name: order.name || bill.name || '',
+          contact: order.phone || bill.phone || '',
+        },
+        theme: { color: '#7c3aed' },
+        handler: async (response) => {
+          try {
+            const verified = await api('/api/public/razorpay/verify', {
+              method: 'POST',
+              body: {
+                billNo: bill.billNo,
+                code: cleanCode,
+                razorpay_order_id: response.razorpay_order_id,
+                razorpay_payment_id: response.razorpay_payment_id,
+                razorpay_signature: response.razorpay_signature,
+              },
+            });
+            const paidNow = Math.max(0, Number(bill.pending) - Number(verified.pending || 0));
+            const remaining = Math.max(0, Number(verified.pending) || 0);
+            const patch = {
+              down: verified.down,
+              pending: verified.pending,
+              last_payment_method: verified.last_payment_method || 'Razorpay',
+              last_payment_ref: verified.last_payment_ref || response.razorpay_payment_id,
+              last_payment_at: verified.last_payment_at || new Date().toISOString(),
+            };
+            setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)));
+            setMeasurementBill((b) => (b?.id === bill.id ? { ...b, ...patch } : b));
+            setPaymentBill(null);
+            setPaymentDoneAlert({
+              name: bill.name,
+              billNo: bill.billNo,
+              paidNow: paidNow || Number(bill.pending),
+              remaining,
+              method: 'Razorpay UPI',
+              fullPaid: remaining <= 0,
+            });
+            loadSummary();
+            await loadWorkActivity();
+          } catch (err) {
+            setPaymentError(err.message || 'Payment verification failed. Please check Razorpay dashboard.');
+          } finally {
+            setStaffRazorpayBusy(false);
+          }
+        },
+        modal: {
+          ondismiss: () => setStaffRazorpayBusy(false),
+        },
+      };
+
+      const rzp = new window.Razorpay(options);
+      rzp.on('payment.failed', (resp) => {
+        setPaymentError(resp?.error?.description || 'Payment failed. Please try again.');
+        setStaffRazorpayBusy(false);
+      });
+      rzp.open();
+    } catch (err) {
+      setPaymentError(err.message || 'Could not generate Razorpay QR.');
+      setStaffRazorpayBusy(false);
+    }
   };
 
   const handleRecordPayment = async (e) => {
@@ -2552,7 +2311,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
     const bill = paymentBill;
     const body = { payAmount: amt, method: payMethodInput, paymentRef: '' };
-    // Same attempt, same key: a retry after a network error cannot record the payment twice.
     const sig = JSON.stringify(body);
     if (!paymentKeyRef.current || paymentKeyRef.current.sig !== sig) {
       paymentKeyRef.current = { key: newIdempotencyKey(), sig };
@@ -2573,7 +2331,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       setMeasurementBill((b) => (b?.id === bill.id ? { ...b, ...patch } : b));
     };
 
-    // Optimistic (#9): update the row and close the form now. If the server refuses, roll back and reopen it.
     beginMutation();
     applyPatch({ down: newDown, pending: newPending });
     setPaymentBill(null);
@@ -2664,7 +2421,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       async () => {
         setSavingWorkTracking(true);
         setWorkTrackingError('');
-        // Optimistic (#9): show the job as completed now; roll back if the server refuses.
         const before = {
           work_status: bill.work_status,
           work_completed_by: bill.work_completed_by,
@@ -2718,12 +2474,12 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             const res = await request(`/api/bills/${measurementBill.id}/work-complete`, { method: 'PUT', body: { workerId: target.user_id } });
             setBills((prev) => prev.map((b) => b.id === measurementBill.id ? { ...b, ...res } : b));
             setMeasurementBill((b) => b?.id === measurementBill.id ? { ...b, ...res } : b);
-              setWorkTrackingNotice('Employee assignment updated.');
+            setWorkTrackingNotice('Employee assignment updated.');
           } else {
             const res = await request(`/api/bills/${measurementBill.id}/work-change-request`, { method: 'POST', body: { workerId: target.user_id } });
             setBills((prev) => prev.map((b) => b.id === measurementBill.id ? { ...b, ...res } : b));
             setMeasurementBill((b) => b?.id === measurementBill.id ? { ...b, ...res } : b);
-              setWorkTrackingNotice(target.role === 'owner' ? `Assigned to ${target.name}.` : `Approval request sent to ${target.name}.`);
+            setWorkTrackingNotice(target.role === 'owner' ? `Assigned to ${target.name}.` : `Approval request sent to ${target.name}.`);
           }
           setWorkEditMode(false);
           await loadWorkActivity();
@@ -2795,7 +2551,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
       case 'work_completed': return `${activity.actor_name} marked job complete for ${activity.target_worker_name} — ${billLabel}.`;
       case 'ready_whatsapp_sent': return `${activity.actor_name} sent Order Ready WhatsApp — ${activity.customer_name} (${activity.target_worker_name}).`;
       case 'payment_recorded': return `${activity.actor_name} recorded payment ${activity.target_worker_name} for ${activity.customer_name} · Bill #${activity.bill_no}.`;
-      case 'utr_submitted': return `${activity.actor_name} submitted ${activity.target_worker_name} for Bill #${activity.bill_no} — verify in bank/UPI app.`;
       case 'work_assigned': return `${activity.actor_name} reassigned job to ${activity.target_worker_name} — ${billLabel}.`;
       case 'work_change_requested': return `${activity.actor_name} requested reassignment to ${activity.target_worker_name} — ${billLabel}.`;
       case 'work_change_accepted': return `${activity.actor_name} accepted reassignment to ${activity.target_worker_name} — ${billLabel}.`;
@@ -2805,7 +2560,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   };
 
   const exportCsv = async () => {
-    // Fetch every matching bill, page by page, so the file is complete (the screen only holds loaded pages).
     const exportRows = [];
     let offset = 0;
     try {
@@ -2840,7 +2594,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
   const [todayY, todayM, todayD] = todayDate.split('-').map(Number);
   const reminderLimitDate = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 3));
   const tomorrowDateValue = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 1));
-  // The server returns only the due alerts, already sorted by delivery date.
   const activeDeliveryAlert = alertBills.find((b) => !dismissedDeliveryAlertIds.has(b.id));
 
   const acceptDeliveryAlert = (bill) => {
@@ -2901,7 +2654,6 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     { id: 'settings', label: 'Settings', icon: <IconSettings /> },
   ];
 
-  // Totals come from the server, so they cover every matching bill, not just the loaded pages.
   const totalAmount = summary?.filtered.amount ?? 0;
   const totalPending = summary?.filtered.pending ?? 0;
   const completedCount = summary?.counts.completed ?? 0;
@@ -3305,15 +3057,9 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                                   <button
                                     type="button"
                                     onClick={() => openPaymentModal(bill)}
-                                    className={`rounded-lg border px-2.5 py-1 text-xs font-semibold ${
-                                      bill.last_payment_method === 'UTR_PENDING'
-                                        ? 'animate-pulse border-amber-400 bg-amber-100 text-amber-900 hover:bg-amber-200'
-                                        : 'border-violet-300 bg-violet-50 text-violet-800 hover:bg-violet-100'
-                                    }`}
+                                    className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100"
                                   >
-                                    {bill.last_payment_method === 'UTR_PENDING'
-                                      ? `⏳ Verify UTR (${bill.last_payment_ref})`
-                                      : '💳 Pay / UPI'}
+                                    💳 Pay / UPI
                                   </button>
                                 ) : (
                                   <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">✓ All Paid</span>
@@ -3678,13 +3424,13 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
         </div>
       )}
 
-      {/* Record Payment & UPI QR Modal */}
+      {/* Record Payment & Razorpay QR Modal */}
       {paymentBill && (
-        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs" onClick={() => setPaymentBill(null)}>
+        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs" onClick={() => !staffRazorpayBusy && setPaymentBill(null)}>
           <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} className={`pop-in max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
-            <div className="mb-3 flex items-start justify-between">
+            <div className="mb-4 flex items-start justify-between">
               <div>
-                <h2 className="text-lg font-bold text-violet-600">💳 Collect Payment & UPI QR</h2>
+                <h2 className="text-lg font-bold text-violet-600">💳 Collect Payment</h2>
                 <p className="text-xs opacity-70">{paymentBill.name} · Bill #{paymentBill.billNo} · Due: ₹{paymentBill.pending}</p>
               </div>
               <button type="button" onClick={() => setPaymentBill(null)} className="opacity-60 hover:opacity-100">✕</button>
@@ -3692,13 +3438,8 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
             {paymentError && <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{paymentError}</div>}
 
-            <div className={`mb-4 rounded-xl border p-3 ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'}`}>
-              <label className="mb-1 block text-[11px] font-semibold opacity-75">Shop UPI ID (QR / UPI App link-er jonno)</label>
-              <input type="text" disabled value="" className="ref-input py-1.5 text-xs opacity-60" />
-            </div>
-
-            <form onSubmit={handleRecordPayment} className="space-y-3">
-              <div className="grid grid-cols-2 gap-2.5">
+            <form onSubmit={handleRecordPayment} className="space-y-4">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="mb-1 block text-xs font-semibold">Received Amount (₹)*</label>
                   <input
@@ -3720,14 +3461,31 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                   </select>
                 </div>
               </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold">UTR / Note (Optional)</label>
-                <input type="text" disabled value="" className="ref-input py-1.5 text-xs opacity-60" />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
+
+              {payMethodInput === 'UPI' && (
+                <p className="rounded-xl border border-violet-200/70 bg-violet-50/70 px-3 py-2 text-[11px] text-violet-800 dark:border-violet-800/50 dark:bg-violet-950/30 dark:text-violet-200">
+                  <strong>Generate QR</strong> click korle Razorpay QR khulbe (₹{paymentBill.pending}) — customer scan kore pay korlei auto Paid hoye jabe. Ar direct pay hoye gele <strong>Done</strong> click korun.
+                </p>
+              )}
+
+              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
                 <button type="button" onClick={() => setPaymentBill(null)} className="rounded-lg px-4 py-2 text-xs font-semibold">Cancel</button>
-                <button type="submit" disabled={recordingPayment} className="rounded-xl bg-violet-600 px-5 py-2 text-xs font-bold text-white hover:bg-violet-700 disabled:opacity-60">
-                  {recordingPayment ? 'Updating…' : '✓ Save & Update Due'}
+                {payMethodInput === 'UPI' && (
+                  <button
+                    type="button"
+                    onClick={handleStaffRazorpayQr}
+                    disabled={staffRazorpayBusy || recordingPayment}
+                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
+                  >
+                    {staffRazorpayBusy ? 'Opening QR…' : '📱 Generate QR'}
+                  </button>
+                )}
+                <button
+                  type="submit"
+                  disabled={recordingPayment || staffRazorpayBusy}
+                  className="rounded-xl bg-violet-600 px-5 py-2 text-xs font-bold text-white shadow-xs hover:bg-violet-700 disabled:opacity-60"
+                >
+                  {recordingPayment ? 'Saving…' : '✓ Done'}
                 </button>
               </div>
             </form>
@@ -3893,12 +3651,10 @@ function App() {
   const [session, setSession] = useState(undefined);
 
   useEffect(() => {
-    // Remove any token or profile left behind by the previous version of the app.
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(USER_KEY);
     let cancelled = false;
     (async () => {
-      // Render's free tier can be slow to wake up: retry network and timeout errors, but not a 401.
       for (let attempt = 1; attempt <= 3; attempt += 1) {
         try {
           const me = await api('/api/me');
@@ -3935,18 +3691,17 @@ function App() {
       user_id: data.user_id, role: data.role, name: data.name || data.user_id,
       email: data.email || '', phone: data.phone || '', designation: data.designation || '',
     };
-    setSession({ user }); // the session cookie was set by the server
+    setSession({ user });
   };
 
   const handleUpdateUser = (patch) => {
     setSession((prev) => (prev ? { ...prev, user: { ...prev.user, ...patch } } : prev));
   };
 
-  // Sessions live in an HttpOnly cookie that the browser refreshes itself. Nothing to store.
   const handleRefreshToken = () => {};
 
   const handleLogout = useCallback(() => {
-    api('/api/logout', { method: 'POST' }).catch(() => {}); // server clears the cookie
+    api('/api/logout', { method: 'POST' }).catch(() => {});
     setSession(null);
   }, []);
 
