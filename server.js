@@ -1,3794 +1,2184 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-<meta charset="UTF-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-<meta name="robots" content="noindex,nofollow" />
-<meta name="referrer" content="no-referrer" />
-<title>Kalyani Embroidery — Bill Management System</title>
-<link rel="preconnect" href="https://fonts.googleapis.com" />
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Hind+Siliguri:wght@400;500;600;700&display=swap" rel="stylesheet" />
-<script src="https://checkout.razorpay.com/v1/checkout.js"></script>
-<script>
-window.__showBootError = function(msg) {
-  var root = document.getElementById('root');
-  if (!root) return;
-  root.innerHTML =
-    '<div style="min-height:100vh;display:flex;align-items:center;justify-content:center;padding:24px;background:#f8f9fc;font-family:system-ui,sans-serif;">' +
-      '<div style="max-width:460px;width:100%;background:#fff;border:1px solid #fecaca;border-radius:16px;padding:24px;box-shadow:0 10px 25px rgba(0,0,0,0.08);">' +
-        '<h2 style="margin:0 0 8px;font-size:18px;font-weight:700;color:#b91c1c;">Page Load Issue</h2>' +
-        '<p style="margin:0 0 14px;font-size:13px;color:#4b5563;line-height:1.5;">' + String(msg || 'Failed to load application scripts.') + '</p>' +
-        '<button onclick="fetch(\'/api/logout\',{method:\'POST\',credentials:\'same-origin\'}).finally(function(){location.reload();});" style="background:#7c3aed;color:#fff;border:none;border-radius:10px;padding:10px 16px;font-size:13px;font-weight:600;cursor:pointer;">Reset Session & Reload</button>' +
-      '</div>' +
-    '</div>';
-};
-window.addEventListener('error', function(e) {
-  if (e && e.message) window.__showBootError(e.message);
-});
-window.__loadFallback = function(url, onDone) {
-  var s = document.createElement('script');
-  s.src = url;
-  s.crossOrigin = 'anonymous';
-  if (onDone) s.onload = onDone;
-  s.onerror = function() { window.__showBootError('Could not load required library from CDN. Check internet connection and refresh.'); };
-  document.head.appendChild(s);
-};
-</script>
-<script src="https://cdn.tailwindcss.com"></script>
-<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.production.min.js" onerror="window.__loadFallback('https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js')"></script>
-<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js" onerror="window.__loadFallback('https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js')"></script>
-<script src="https://unpkg.com/@babel/standalone@7/babel.min.js" onerror="window.__loadFallback('https://cdn.jsdelivr.net/npm/@babel/standalone@7/babel.min.js', function(){ if (window.Babel && window.Babel.transformScriptTags) window.Babel.transformScriptTags(); })"></script>
-<style>
-* { box-sizing: border-box; }
-body {
-  margin: 0;
-  background-color: #f8f9fc;
-  color: #111827;
-  font-family: 'Inter', 'Hind Siliguri', system-ui, -apple-system, sans-serif;
-  -webkit-font-smoothing: antialiased;
+const path = require('path');
+const fs = require('fs');
+const express = require('express');
+const helmet = require('helmet');
+const compression = require('compression');
+const crypto = require('crypto');
+const { createClient } = require('@libsql/client');
+const sec = require('./security');
+
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+const DAY = 24 * HOUR;
+
+const PORT = Number(process.env.PORT) || 8000;
+const IS_PROD = process.env.NODE_ENV === 'production';
+
+const APP_SECRET = (() => {
+  const configured = process.env.APP_SECRET;
+  if (configured && configured.length >= 32) return configured;
+  if (IS_PROD) {
+    console.error('FATAL: APP_SECRET must be set to at least 32 characters in production');
+    process.exit(1);
+  }
+  console.warn('[WARN] APP_SECRET not set; using ephemeral secret (sessions will reset on restart)');
+  return crypto.randomBytes(32).toString('hex');
+})();
+
+const RAW_ORIGINS = (process.env.ALLOWED_ORIGINS || '').trim();
+const ALLOWED_ORIGINS = new Set(
+  (RAW_ORIGINS || 'http://localhost:8000,http://127.0.0.1:8000')
+    .split(',')
+    .map((o) => o.trim())
+    .filter(Boolean)
+);
+const ALLOW_ANY_ORIGIN = !IS_PROD && !RAW_ORIGINS;
+
+const SEED_ADMIN_ID = (process.env.ADMIN_USER_ID || 'admin').trim().toLowerCase();
+const SEED_ADMIN_NAME = (process.env.ADMIN_NAME || 'Administrator').trim();
+const SEED_ADMIN_EMAIL = (process.env.ADMIN_EMAIL || '').trim().toLowerCase();
+const SEED_ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || '';
+
+const SESSION_TTL_MS = 12 * HOUR;
+const IDLE_TTL_MS = 2 * HOUR;
+const OTP_TTL_MS = 10 * MINUTE;
+const OTP_RESEND_COOLDOWN_MS = 60_000;
+const OTP_MAX_ATTEMPTS = 5;
+const MIN_PASSWORD = 8;
+const MAX_PASSWORD = 128;
+
+const SESSION_COOKIE = 'bbs_session';
+const IDEM_KEY_RE = /^[A-Za-z0-9_-]{8,128}$/;
+const DEFAULT_PAGE_SIZE = 50;
+const MAX_PAGE_SIZE = 200;
+const DELIVERY_ALERT_LOOKAHEAD_DAYS = 3;
+
+const RESEND_API_KEY = (process.env.RESEND_API_KEY || '').trim();
+const RESEND_FROM = (process.env.RESEND_FROM || 'onboarding@resend.dev').trim();
+const SMTP_HOST = (process.env.SMTP_HOST || '').trim();
+const SMTP_PORT = Number(process.env.SMTP_PORT) || 587;
+const SMTP_USER = (process.env.SMTP_USER || '').trim();
+const SMTP_PASS = process.env.SMTP_PASS || '';
+const SMTP_FROM = (process.env.SMTP_FROM || SMTP_USER).trim();
+const MERCHANT_NAME = 'Kalyani Embroidery';
+const RAZORPAY_KEY_ID = (process.env.RAZORPAY_KEY_ID || '').trim();
+const RAZORPAY_KEY_SECRET = (process.env.RAZORPAY_KEY_SECRET || '').trim();
+const RAZORPAY_ENABLED = Boolean(RAZORPAY_KEY_ID && RAZORPAY_KEY_SECRET);
+const MAIL_ENABLED = Boolean(RESEND_API_KEY || (SMTP_HOST && SMTP_USER && SMTP_PASS));
+
+let razorpayClient = null;
+function getRazorpay() {
+  if (!RAZORPAY_ENABLED) return null;
+  if (!razorpayClient) {
+    const Razorpay = require('razorpay');
+    razorpayClient = new Razorpay({
+      key_id: RAZORPAY_KEY_ID,
+      key_secret: RAZORPAY_KEY_SECRET,
+    });
+  }
+  return razorpayClient;
 }
 
-/* Mobile status bar / notch / gesture bar safe area */
-.safe-top-header {
-  padding-top: env(safe-area-inset-top, 0px);
-}
-.safe-bottom {
-  padding-bottom: calc(1rem + env(safe-area-inset-bottom, 0px));
-}
-.safe-x {
-  padding-left: max(0.75rem, env(safe-area-inset-left, 0px));
-  padding-right: max(0.75rem, env(safe-area-inset-right, 0px));
+if (!RAZORPAY_ENABLED) {
+  console.warn('[WARN] Razorpay is not configured (set RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET) — online checkout disabled');
 }
 
-@keyframes pop-in {
-  from { opacity: 0; transform: translate3d(0, 10px, 0) scale(0.98); }
-  to { opacity: 1; transform: translate3d(0, 0, 0) scale(1); }
+let mailer = null;
+function getMailer() {
+  if (mailer) return mailer;
+  const nodemailer = require('nodemailer');
+  mailer = nodemailer.createTransport({
+    host: SMTP_HOST,
+    port: SMTP_PORT,
+    secure: SMTP_PORT === 465,
+    auth: { user: SMTP_USER, pass: SMTP_PASS },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+  return mailer;
 }
 
-@keyframes badge-pulse {
-  0%, 100% { box-shadow: 0 0 0 0 rgb(239 68 68 / 0.45); }
-  50% { box-shadow: 0 0 0 6px rgb(239 68 68 / 0); }
+if (!MAIL_ENABLED) {
+  console.warn('[WARN] Email is not configured (set RESEND_API_KEY, or SMTP_HOST/SMTP_USER/SMTP_PASS) — password reset emails cannot be sent');
 }
 
-.pop-in { animation: pop-in 220ms cubic-bezier(0.2, 0.8, 0.2, 1) both; }
-.badge-pulse { animation: badge-pulse 1.8s ease-out infinite; }
-
-.ref-input {
-  width: 100%;
-  border-radius: 10px;
-  border: 1px solid #d1d5db;
-  background: #ffffff;
-  color: #111827;
-  padding: 0.625rem 0.875rem;
-  font-size: 0.875rem;
-  outline: none;
-  transition: border-color 0.15s ease, box-shadow 0.15s ease;
-}
-.ref-input:hover { border-color: #9ca3af; }
-.ref-input:focus {
-  border-color: #7c3aed;
-  box-shadow: 0 0 0 3px rgba(124, 58, 237, 0.16);
-}
-
-.is-dark .ref-input {
-  background: #1f2433;
-  border-color: #374151;
-  color: #f3f4f6;
-}
-.is-dark .ref-input:hover { border-color: #4b5563; }
-.is-dark .ref-input:focus {
-  border-color: #a78bfa;
-  box-shadow: 0 0 0 3px rgba(167, 139, 250, 0.2);
-}
-
-.ref-auth-bg {
-  background-color: #f8f9fc;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .pop-in, .badge-pulse { animation: none !important; }
-}
-</style>
-</head>
-<body class="bg-[#f8f9fc] text-gray-900">
-<div id="root">
-  <div style="min-height:100vh;display:flex;align-items:center;justify-content:center;font-family:system-ui,sans-serif;color:#4b5563;font-size:14px;">
-    Loading Kalyani Embroidery…
-  </div>
-</div>
-
-<script type="text/babel">
-const { useState, useEffect, useCallback, useRef } = React;
-
-const apiBase = window.location.protocol === 'file:' ? 'http://localhost:8000' : '';
-const TOKEN_KEY = 'bbs_token';
-const USER_KEY = 'bbs_user';
-const PROFILE_AVATAR_KEY = 'bbs_avatar_';
-const THEME_KEY = 'bbs_theme_preference';
-const MIN_PASSWORD_LENGTH = 8;
-
-const PRIVATE_FIELD = {
-  'data-private': 'true',
-  'data-clarity-mask': 'true',
-  'data-hj-suppress': '',
-  'data-rr-mask': '',
+const LIMITS = {
+  account: { max: 5, windowMs: 15 * MINUTE, lockMs: 15 * MINUTE },
+  ip: { max: 20, windowMs: 15 * MINUTE, lockMs: 15 * MINUTE },
+  otpSend: { max: 3, windowMs: HOUR, lockMs: HOUR },
+  otpSendIp: { max: 10, windowMs: HOUR, lockMs: HOUR },
+  otpVerify: { max: 5, windowMs: 15 * MINUTE, lockMs: 30 * MINUTE },
+  otpVerifyIp: { max: 20, windowMs: 15 * MINUTE, lockMs: 30 * MINUTE },
+  publicTrackIp: { max: 30, windowMs: 15 * MINUTE, lockMs: 15 * MINUTE },
 };
 
-const DESIGNATION_OPTIONS = [
-  'Owner / Founder',
-  'Master Tailor / Cutter',
-  'Embroidery Karigar',
-  'Operations / Administration',
-  'Sales / Counter Staff',
-  'Finance / Accounting',
-  'Other',
+const DUMMY_HASH = 'scrypt$00000000000000000000000000000000$000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000';
+
+const normUserId = (v) => String(v ?? '').trim().toLowerCase();
+const isValidUserId = (v) => /^[a-z0-9_]{2,32}$/.test(v);
+const isValidEmail = (v) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(v) && v.length <= 254;
+const isValidLoginIdentifier = (v) => isValidUserId(v) || isValidEmail(v);
+const isValidPassword = (v) => typeof v === 'string' && v.length >= MIN_PASSWORD && v.length <= MAX_PASSWORD;
+const isValidName = (v) => typeof v === 'string' && /^[a-zA-Z\s]{1,80}$/.test(v.trim());
+const isValidPhone = (v) => typeof v === 'string' && /^[0-9]{10}$/.test(v.trim());
+const isValidOptionalPhone = (v) => v === '' || isValidPhone(v);
+const isValidDesignation = (v) => typeof v === 'string' && v.trim().length <= 80;
+const isValidDeliveryDate = (v) => {
+  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return false;
+  const [y, m, d] = v.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return dt.getUTCFullYear() === y && dt.getUTCMonth() === m - 1 && dt.getUTCDate() === d;
+};
+const isValidItem = (v) => typeof v === 'string' && v.trim().length <= 200;
+const cleanBillNo = (v) => String(v ?? '').trim().slice(0, 50);
+
+const TRACK_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+function generateTrackingCode(length = 6) {
+  const bytes = crypto.randomBytes(length);
+  let out = '';
+  for (let i = 0; i < length; i++) {
+    out += TRACK_CODE_ALPHABET[bytes[i] % TRACK_CODE_ALPHABET.length];
+  }
+  return out;
+}
+
+const DEFAULT_MEASUREMENT_FIELDS = [
+  'ঝুল', 'ছাতি', 'পে', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'সামনে', 'পিছনে', 'কছ',
 ];
-
-const ITEM_OPTIONS = ['Blouse', 'Churider', 'Pant', 'Lehenga', 'Sari'];
 const LEGACY_COMBINED_MEASUREMENT = 'পিছনে (কছ)';
-const MEASUREMENT_FIELDS = ['ঝুল', 'ছাতি', 'পে', 'কোমর', 'পুট', 'হাতা', 'মহরী', 'মহড়া', 'সামনে', 'পিছনে', 'কছ'];
 
-const REQUEST_TIMEOUT_MS = 15000; // Render's free tier can take a while to wake up
-const DEFAULT_PAGE = 50;
-const MAX_PAGE = 200;
-
-// One key per logical action, sent as Idempotency-Key so a retried or double-tapped
-// request is applied only once on the server.
-const newIdempotencyKey = () => {
-  const bytes = new Uint8Array(16);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
-};
-
-async function api(path, { method = 'GET', body, token, headers: extraHeaders, wantHeaders = false } = {}) {
-  const headers = { ...(extraHeaders || {}) };
-  if (body !== undefined) headers['Content-Type'] = 'application/json';
-  if (token) headers['Authorization'] = 'Bearer ' + token;
-
-  let res;
+function parseMeasurements(raw) {
+  if (!raw) return {};
   try {
-    res = await fetch(`${apiBase}${path}`, {
-      method,
-      headers,
-      credentials: 'same-origin',
-      body: body !== undefined ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    const parsed = typeof raw === 'string' ? JSON.parse(raw) : raw;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      const key = String(k ?? '').trim().slice(0, 40);
+      if (key) out[key] = String(v ?? '').trim().slice(0, 40);
+    }
+    if (out[LEGACY_COMBINED_MEASUREMENT] && !out['পিছনে'] && !out['কছ']) {
+      out['পিছনে'] = out[LEGACY_COMBINED_MEASUREMENT];
+    }
+    delete out[LEGACY_COMBINED_MEASUREMENT];
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+function serializeMeasurements(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    return JSON.stringify(Object.fromEntries(DEFAULT_MEASUREMENT_FIELDS.map((f) => [f, ''])));
+  }
+  const entries = Object.entries(input).slice(0, 30);
+  const out = {};
+  for (const [k, v] of entries) {
+    const key = String(k ?? '').trim().slice(0, 40);
+    if (!key || key === LEGACY_COMBINED_MEASUREMENT) continue;
+    out[key] = String(v ?? '').trim().slice(0, 40);
+  }
+  return JSON.stringify(out);
+}
+
+// --- Database (Turso / libSQL, with local SQLite file fallback for dev) ---
+const DB_URL = (() => {
+  if (process.env.TURSO_DATABASE_URL) return process.env.TURSO_DATABASE_URL.trim();
+  const dataDir = path.join(__dirname, 'data');
+  fs.mkdirSync(dataDir, { recursive: true });
+  return `file:${path.join(dataDir, 'billing.db')}`;
+})();
+const db = createClient({
+  url: DB_URL,
+  authToken: process.env.TURSO_AUTH_TOKEN ? process.env.TURSO_AUTH_TOKEN.trim() : undefined,
+});
+
+const dbGet = async (sql, args = []) => (await db.execute({ sql, args })).rows[0];
+const dbAll = async (sql, args = []) => (await db.execute({ sql, args })).rows;
+const dbRun = (sql, args = []) => db.execute({ sql, args });
+const ah = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch(next);
+
+async function initDb() {
+  await db.executeMultiple(`
+    CREATE TABLE IF NOT EXISTS users (
+      user_id TEXT PRIMARY KEY,
+      password TEXT NOT NULL,
+      role TEXT NOT NULL,
+      name TEXT NOT NULL,
+      email TEXT NOT NULL DEFAULT '',
+      phone TEXT NOT NULL DEFAULT '',
+      designation TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS bills (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      phone TEXT NOT NULL,
+      billNo TEXT NOT NULL,
+      item TEXT NOT NULL DEFAULT '',
+      delivery_date TEXT NOT NULL DEFAULT '',
+      delivery_alert_accepted INTEGER NOT NULL DEFAULT 0,
+      delivery_remind_on TEXT NOT NULL DEFAULT '',
+      measurements TEXT NOT NULL DEFAULT '{}',
+      amount REAL NOT NULL,
+      down REAL NOT NULL,
+      pending REAL NOT NULL,
+      created_at TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      assigned_to TEXT NOT NULL DEFAULT '',
+      assigned_to_name TEXT NOT NULL DEFAULT '',
+      work_status TEXT NOT NULL DEFAULT 'received',
+      work_completed_by TEXT NOT NULL DEFAULT '',
+      work_completed_by_name TEXT NOT NULL DEFAULT '',
+      work_completed_at TEXT NOT NULL DEFAULT '',
+      work_change_requested_to TEXT NOT NULL DEFAULT '',
+      work_change_requested_to_name TEXT NOT NULL DEFAULT '',
+      work_change_requested_by TEXT NOT NULL DEFAULT '',
+      work_change_requested_by_name TEXT NOT NULL DEFAULT '',
+      work_change_requested_at TEXT NOT NULL DEFAULT '',
+      tracking_code TEXT NOT NULL DEFAULT '',
+      ready_whatsapp_sent INTEGER NOT NULL DEFAULT 0,
+      last_payment_method TEXT NOT NULL DEFAULT '',
+      last_payment_ref TEXT NOT NULL DEFAULT '',
+      last_payment_at TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token_hash TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      role TEXT NOT NULL,
+      name TEXT NOT NULL,
+      created_at INTEGER NOT NULL,
+      expires_at INTEGER NOT NULL,
+      last_seen INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+    CREATE TABLE IF NOT EXISTS rate_limits (
+      bucket TEXT PRIMARY KEY,
+      count INTEGER NOT NULL,
+      window_start INTEGER NOT NULL,
+      locked_until INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS otp_codes (
+      user_id TEXT PRIMARY KEY,
+      code_hash TEXT NOT NULL,
+      expires_at INTEGER NOT NULL,
+      attempts INTEGER NOT NULL,
+      created_at INTEGER NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS work_activity (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      bill_id INTEGER NOT NULL,
+      bill_no TEXT NOT NULL DEFAULT '',
+      customer_name TEXT NOT NULL DEFAULT '',
+      event_type TEXT NOT NULL,
+      actor_id TEXT NOT NULL,
+      actor_name TEXT NOT NULL,
+      target_worker_id TEXT NOT NULL DEFAULT '',
+      target_worker_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_work_activity_created_at ON work_activity(created_at);
+    CREATE TABLE IF NOT EXISTS idempotency_keys (
+      user_id TEXT NOT NULL,
+      idem_key TEXT NOT NULL,
+      status INTEGER NOT NULL DEFAULT 0,
+      body TEXT NOT NULL DEFAULT '',
+      created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, idem_key)
+    );
+  `);
+
+  const sessionCols = new Set((await dbAll('PRAGMA table_info(sessions)')).map((c) => c.name));
+  const missingSessionCols = [
+    ['role', "TEXT NOT NULL DEFAULT ''"],
+    ['name', "TEXT NOT NULL DEFAULT ''"],
+    ['created_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['expires_at', 'INTEGER NOT NULL DEFAULT 0'],
+    ['last_seen', 'INTEGER NOT NULL DEFAULT 0'],
+  ];
+  for (const [col, def] of missingSessionCols) {
+    if (!sessionCols.has(col)) {
+      await dbRun(`ALTER TABLE sessions ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  const userCols = new Set((await dbAll('PRAGMA table_info(users)')).map((c) => c.name));
+  if (!userCols.has('email')) {
+    await dbRun("ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''");
+  }
+  if (!userCols.has('phone')) {
+    await dbRun("ALTER TABLE users ADD COLUMN phone TEXT NOT NULL DEFAULT ''");
+  }
+  if (!userCols.has('designation')) {
+    await dbRun("ALTER TABLE users ADD COLUMN designation TEXT NOT NULL DEFAULT ''");
+  }
+
+  const billCols = new Set((await dbAll('PRAGMA table_info(bills)')).map((c) => c.name));
+  const missingBillCols = [
+    ['item', "TEXT NOT NULL DEFAULT ''"],
+    ['delivery_date', "TEXT NOT NULL DEFAULT ''"],
+    ['delivery_alert_accepted', 'INTEGER NOT NULL DEFAULT 0'],
+    ['delivery_remind_on', "TEXT NOT NULL DEFAULT ''"],
+    ['measurements', "TEXT NOT NULL DEFAULT '{}'"],
+    ['assigned_to', "TEXT NOT NULL DEFAULT ''"],
+    ['assigned_to_name', "TEXT NOT NULL DEFAULT ''"],
+    ['work_status', "TEXT NOT NULL DEFAULT 'received'"],
+    ['work_completed_by', "TEXT NOT NULL DEFAULT ''"],
+    ['work_completed_by_name', "TEXT NOT NULL DEFAULT ''"],
+    ['work_completed_at', "TEXT NOT NULL DEFAULT ''"],
+    ['work_change_requested_to', "TEXT NOT NULL DEFAULT ''"],
+    ['work_change_requested_to_name', "TEXT NOT NULL DEFAULT ''"],
+    ['work_change_requested_by', "TEXT NOT NULL DEFAULT ''"],
+    ['work_change_requested_by_name', "TEXT NOT NULL DEFAULT ''"],
+    ['work_change_requested_at', "TEXT NOT NULL DEFAULT ''"],
+    ['tracking_code', "TEXT NOT NULL DEFAULT ''"],
+    ['ready_whatsapp_sent', 'INTEGER NOT NULL DEFAULT 0'],
+    ['last_payment_method', "TEXT NOT NULL DEFAULT ''"],
+    ['last_payment_ref', "TEXT NOT NULL DEFAULT ''"],
+    ['last_payment_at', "TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, def] of missingBillCols) {
+    if (!billCols.has(col)) {
+      await dbRun(`ALTER TABLE bills ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  const activityCols = new Set((await dbAll('PRAGMA table_info(work_activity)')).map((c) => c.name));
+  const missingActivityCols = [
+    ['bill_no', "TEXT NOT NULL DEFAULT ''"],
+    ['customer_name', "TEXT NOT NULL DEFAULT ''"],
+    ['target_worker_id', "TEXT NOT NULL DEFAULT ''"],
+    ['target_worker_name', "TEXT NOT NULL DEFAULT ''"],
+  ];
+  for (const [col, def] of missingActivityCols) {
+    if (!activityCols.has(col)) {
+      await dbRun(`ALTER TABLE work_activity ADD COLUMN ${col} ${def}`);
+    }
+  }
+
+  await dbRun(
+    "UPDATE bills SET work_status = 'completed' WHERE work_completed_by != '' AND (work_status IS NULL OR work_status = '' OR work_status = 'received')"
+  );
+  await dbRun(
+    "UPDATE bills SET work_status = 'in_progress' WHERE work_completed_by = '' AND assigned_to != '' AND (work_status IS NULL OR work_status = '' OR work_status = 'received')"
+  );
+
+  const missingCodeRows = await dbAll("SELECT id FROM bills WHERE tracking_code IS NULL OR tracking_code = ''");
+  for (const r of missingCodeRows) {
+    await dbRun('UPDATE bills SET tracking_code = ? WHERE id = ?', [generateTrackingCode(), Number(r.id)]);
+  }
+}
+
+async function seedAdmin() {
+  const existing = await dbGet('SELECT COUNT(*) AS n FROM users');
+  if (Number(existing.n) > 0) return;
+
+  if (!isValidUserId(SEED_ADMIN_ID)) {
+    console.error('FATAL: ADMIN_USER_ID must be 2–32 characters (letters, numbers, underscore)');
+    process.exit(1);
+  }
+  if (!isValidPassword(SEED_ADMIN_PASSWORD)) {
+    console.error('FATAL: database has no users; set ADMIN_PASSWORD (min 8 chars) to bootstrap the initial owner');
+    process.exit(1);
+  }
+  await dbRun(
+    'INSERT INTO users (user_id, password, role, name, email, phone, designation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    [
+      SEED_ADMIN_ID,
+      await sec.hashPassword(SEED_ADMIN_PASSWORD),
+      'owner',
+      SEED_ADMIN_NAME || 'Administrator',
+      isValidEmail(SEED_ADMIN_EMAIL) ? SEED_ADMIN_EMAIL : '',
+      '',
+      'Owner / Founder',
+      new Date().toISOString(),
+    ]
+  );
+  console.log(`[INIT] Created initial owner "${SEED_ADMIN_ID}"`);
+}
+
+async function promoteInitialOwner() {
+  const existingOwner = await dbGet("SELECT user_id FROM users WHERE role = 'owner' LIMIT 1");
+  if (existingOwner) return;
+  const preferredAdmin = isValidUserId(SEED_ADMIN_ID)
+    ? await dbGet("SELECT user_id FROM users WHERE user_id = ? AND role = 'admin'", [SEED_ADMIN_ID])
+    : null;
+  const firstAdmin = preferredAdmin || await dbGet("SELECT user_id FROM users WHERE role = 'admin' ORDER BY created_at ASC, user_id ASC LIMIT 1");
+  if (!firstAdmin) return;
+  await dbRun("UPDATE users SET role = 'owner' WHERE user_id = ?", [firstAdmin.user_id]);
+  await revokeSessions(firstAdmin.user_id);
+  console.log(`[INIT] Promoted "${firstAdmin.user_id}" to owner`);
+}
+
+function getWorkDate(iso = new Date().toISOString()) {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso.slice(0, 10);
+  return new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'Asia/Kolkata',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(date);
+}
+
+async function logWorkActivity({
+  billId,
+  billNo = '',
+  customerName = '',
+  eventType,
+  actorId,
+  actorName,
+  targetWorkerId = '',
+  targetWorkerName = '',
+}) {
+  await dbRun(
+    `INSERT INTO work_activity
+       (bill_id, bill_no, customer_name, event_type, actor_id, actor_name, target_worker_id, target_worker_name, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      Number(billId) || 0,
+      String(billNo || ''),
+      String(customerName || ''),
+      eventType,
+      actorId,
+      actorName,
+      targetWorkerId,
+      targetWorkerName,
+      new Date().toISOString(),
+    ]
+  );
+}
+
+// --- Rate limiting ---
+async function lockedForMs(bucket) {
+  const row = await dbGet('SELECT locked_until FROM rate_limits WHERE bucket = ?', [bucket]);
+  if (!row) return 0;
+  const rem = Number(row.locked_until) - Date.now();
+  return rem > 0 ? rem : 0;
+}
+
+async function recordFailure(bucket, limit) {
+  const now = Date.now();
+  const row = await dbGet('SELECT count, window_start, locked_until FROM rate_limits WHERE bucket = ?', [bucket]);
+  if (!row || now - Number(row.window_start) > limit.windowMs) {
+    const lockedUntil = limit.max <= 1 ? now + limit.lockMs : 0;
+    await dbRun('INSERT OR REPLACE INTO rate_limits (bucket, count, window_start, locked_until) VALUES (?, 1, ?, ?)', [bucket, now, lockedUntil]);
+    return;
+  }
+  const count = Number(row.count) + 1;
+  const lockedUntil = count >= limit.max ? now + limit.lockMs : Number(row.locked_until);
+  await dbRun('UPDATE rate_limits SET count = ?, locked_until = ? WHERE bucket = ?', [count, lockedUntil, bucket]);
+}
+
+const clearFailures = (bucket) => dbRun('DELETE FROM rate_limits WHERE bucket = ?', [bucket]);
+
+function sendTooMany(res, waitMs) {
+  const secs = Math.max(1, Math.ceil(waitMs / 1000));
+  res.set('Retry-After', String(secs));
+  return res.status(429).json({ detail: `Too many attempts. Try again in ${secs}s.` });
+}
+
+async function anyLocked(buckets) {
+  let maxWait = 0;
+  for (const b of buckets) {
+    const w = await lockedForMs(b);
+    if (w > maxWait) maxWait = w;
+  }
+  return maxWait;
+}
+
+function clientIp(req) {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.length > 0) {
+    return fwd.split(',')[0].trim().slice(0, 64);
+  }
+  return String(req.ip || req.socket?.remoteAddress || 'unknown').slice(0, 64);
+}
+
+// --- Sessions ---
+async function createSession(user) {
+  const token = sec.randomToken();
+  const now = Date.now();
+  await dbRun(
+    'INSERT INTO sessions (token_hash, user_id, role, name, created_at, expires_at, last_seen) VALUES (?, ?, ?, ?, ?, ?, ?)',
+    [sec.sha256(token), user.user_id, user.role, user.name, now, now + SESSION_TTL_MS, now]
+  );
+  return token;
+}
+
+const revokeSessions = (userId) => dbRun('DELETE FROM sessions WHERE user_id = ?', [userId]);
+
+function parseCookies(header) {
+  const out = {};
+  for (const part of String(header || '').split(';')) {
+    const idx = part.indexOf('=');
+    if (idx < 0) continue;
+    const k = part.slice(0, idx).trim();
+    const v = part.slice(idx + 1).trim();
+    if (k && !(k in out)) {
+      try { out[k] = decodeURIComponent(v); } catch { out[k] = v; }
+    }
+  }
+  return out;
+}
+
+function setSessionCookie(req, res, token) {
+  const attrs = [
+    `${SESSION_COOKIE}=${encodeURIComponent(token)}`,
+    'Path=/',
+    'HttpOnly',
+    'SameSite=Lax',
+    `Max-Age=${Math.floor(SESSION_TTL_MS / 1000)}`,
+  ];
+  if (IS_PROD || req.secure) attrs.push('Secure');
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+function clearSessionCookie(req, res) {
+  const attrs = [`${SESSION_COOKIE}=`, 'Path=/', 'HttpOnly', 'SameSite=Lax', 'Max-Age=0'];
+  if (IS_PROD || req.secure) attrs.push('Secure');
+  res.append('Set-Cookie', attrs.join('; '));
+}
+
+async function purgeExpired() {
+  const now = Date.now();
+  await dbRun('DELETE FROM sessions WHERE expires_at < ? OR last_seen < ?', [now, now - IDLE_TTL_MS]);
+  await dbRun('DELETE FROM otp_codes WHERE expires_at < ?', [now]);
+  await dbRun('DELETE FROM rate_limits WHERE locked_until < ? AND window_start < ?', [now, now - HOUR]);
+  await dbRun('DELETE FROM work_activity WHERE created_at < ?', [new Date(now - 30 * DAY).toISOString()]);
+  await dbRun('DELETE FROM idempotency_keys WHERE created_at < ?', [now - DAY]);
+  await dbRun('DELETE FROM idempotency_keys WHERE status = 0 AND created_at < ?', [now - 5 * MINUTE]);
+}
+
+// --- Email (OTP) ---
+async function sendOtpEmail(to, name, otp) {
+  const subject = 'Kalyani Embroidery — Password Reset Code';
+  const text = [
+    `Hello ${name || 'there'},`,
+    '',
+    `Your password reset verification code is: ${otp}`,
+    '',
+    'This code expires in 10 minutes. If you did not request a password reset, you can ignore this email.',
+  ].join('\n');
+
+  if (RESEND_API_KEY) {
+    const res = await fetch('https://api.resend.com/emails', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${RESEND_API_KEY}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ from: RESEND_FROM, to: [to], subject, text }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (!res.ok) {
+      const body = await res.text().catch(() => '');
+      throw new Error(`Resend API ${res.status}: ${body.slice(0, 200)}`);
+    }
+    return;
+  }
+
+  if (!MAIL_ENABLED) throw new Error('Email is not configured');
+  await getMailer().sendMail({ from: SMTP_FROM, to, subject, text });
+}
+
+// --- Express app ---
+const app = express();
+app.disable('x-powered-by');
+app.set('trust proxy', 1);
+
+app.use(helmet({
+  contentSecurityPolicy: false,
+  crossOriginEmbedderPolicy: false,
+  referrerPolicy: { policy: 'no-referrer' },
+}));
+app.use(compression());
+app.use(express.json({ limit: '64kb' }));
+
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+  if (origin && (ALLOW_ANY_ORIGIN || ALLOWED_ORIGINS.has(origin))) {
+    res.setHeader('Access-Control-Allow-Origin', origin);
+    res.setHeader('Vary', 'Origin');
+  }
+  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, Idempotency-Key');
+  res.setHeader('Access-Control-Expose-Headers', 'X-Total-Count');
+  if (origin && !ALLOW_ANY_ORIGIN && ALLOWED_ORIGINS.has(origin)) {
+    res.setHeader('Access-Control-Allow-Credentials', 'true');
+  }
+  res.setHeader('Cache-Control', 'no-store');
+  if (req.method === 'OPTIONS') return res.sendStatus(204);
+  next();
+});
+
+async function requireAuth(req, res, next) {
+  try {
+    const auth = req.headers.authorization || '';
+    const bearer = auth.startsWith('Bearer ') ? auth.slice(7).trim() : '';
+    const cookieToken = parseCookies(req.headers.cookie)[SESSION_COOKIE] || '';
+    const token = bearer || cookieToken;
+    if (!token) return res.status(401).json({ detail: 'Not authenticated' });
+
+    const hash = sec.sha256(token);
+    const session = await dbGet('SELECT * FROM sessions WHERE token_hash = ?', [hash]);
+    const now = Date.now();
+    if (!session || Number(session.expires_at) < now || now - Number(session.last_seen) > IDLE_TTL_MS) {
+      if (session) await dbRun('DELETE FROM sessions WHERE token_hash = ?', [hash]);
+      clearSessionCookie(req, res);
+      return res.status(401).json({ detail: 'Session expired. Please sign in again.' });
+    }
+    await dbRun('UPDATE sessions SET last_seen = ? WHERE token_hash = ?', [now, hash]);
+    req.user = { user_id: session.user_id, role: session.role, name: session.name };
+    req.tokenHash = hash;
+    next();
+  } catch (err) {
+    next(err);
+  }
+}
+
+function requireAdmin(req, res, next) {
+  if (req.user.role !== 'admin' && req.user.role !== 'owner') {
+    return res.status(403).json({ detail: 'Admin access required' });
+  }
+  next();
+}
+
+function requireOwner(req, res, next) {
+  if (req.user.role !== 'owner') {
+    return res.status(403).json({ detail: 'Owner access required' });
+  }
+  next();
+}
+
+function toBillPayload(row) {
+  const workStatus = row.work_completed_by
+    ? 'completed'
+    : (row.work_status === 'in_progress' || row.assigned_to ? 'in_progress' : 'received');
+  return {
+    id: Number(row.id),
+    name: row.name,
+    phone: row.phone,
+    billNo: row.billNo,
+    item: row.item || '',
+    delivery_date: row.delivery_date || '',
+    delivery_alert_accepted: Number(row.delivery_alert_accepted || 0),
+    delivery_remind_on: row.delivery_remind_on || '',
+    measurements: parseMeasurements(row.measurements),
+    amount: Number(row.amount),
+    down: Number(row.down),
+    pending: Number(row.pending),
+    created_at: row.created_at,
+    created_by: row.created_by,
+    assigned_to: row.assigned_to || '',
+    assigned_to_name: row.assigned_to_name || '',
+    work_status: workStatus,
+    work_completed_by: row.work_completed_by || '',
+    work_completed_by_name: row.work_completed_by_name || '',
+    work_completed_at: row.work_completed_at || '',
+    work_change_requested_to: row.work_change_requested_to || '',
+    work_change_requested_to_name: row.work_change_requested_to_name || '',
+    work_change_requested_by: row.work_change_requested_by || '',
+    work_change_requested_by_name: row.work_change_requested_by_name || '',
+    work_change_requested_at: row.work_change_requested_at || '',
+    tracking_code: row.tracking_code || '',
+    ready_whatsapp_sent: Number(row.ready_whatsapp_sent || 0),
+    last_payment_method: row.last_payment_method || '',
+    last_payment_ref: row.last_payment_ref || '',
+    last_payment_at: row.last_payment_at || '',
+  };
+}
+
+function toPublicTrackPayload(row) {
+  const workStatus = row.work_completed_by
+    ? 'completed'
+    : (row.work_status === 'in_progress' || row.assigned_to ? 'in_progress' : 'received');
+  return {
+    billNo: row.billNo,
+    name: row.name,
+    item: row.item || '',
+    delivery_date: row.delivery_date || '',
+    amount: Number(row.amount),
+    down: Number(row.down),
+    pending: Number(row.pending),
+    created_at: row.created_at,
+    work_status: workStatus,
+    assigned_to_name: row.assigned_to_name || '',
+    work_completed_by_name: row.work_completed_by_name || '',
+    work_completed_at: row.work_completed_at || '',
+    merchant_name: MERCHANT_NAME,
+    razorpay_enabled: RAZORPAY_ENABLED,
+    last_payment_method: row.last_payment_method || '',
+    last_payment_ref: row.last_payment_ref || '',
+    last_payment_at: row.last_payment_at || '',
+  };
+}
+
+// --- Public Customer Bill Tracking ---
+app.post('/api/public/track', ah(async (req, res) => {
+  const ip = clientIp(req);
+  const ipKey = `pub-track:${ip}`;
+  const locked = await lockedForMs(ipKey);
+  if (locked) return sendTooMany(res, locked);
+
+  const billNo = cleanBillNo(req.body.billNo);
+  const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+  if (!billNo || !/^[A-Z0-9]{4,12}$/.test(code)) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Enter a valid Bill Number and Unique Code.' });
+  }
+
+  const bill = await dbGet(
+    'SELECT * FROM bills WHERE LOWER(TRIM(billNo)) = LOWER(?) AND UPPER(TRIM(tracking_code)) = ?',
+    [billNo, code]
+  );
+
+  if (!bill) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(404).json({ detail: 'No bill found matching this Bill Number and Unique Code.' });
+  }
+
+  await clearFailures(ipKey);
+  res.json(toPublicTrackPayload(bill));
+}));
+
+// --- Public Razorpay Checkout (Create Order & Verify — UPI Only via Frontend) ---
+app.post('/api/public/razorpay/create-order', ah(async (req, res) => {
+  const ip = clientIp(req);
+  const ipKey = `pub-track:${ip}`;
+  const locked = await lockedForMs(ipKey);
+  if (locked) return sendTooMany(res, locked);
+
+  const rzp = getRazorpay();
+  if (!rzp) {
+    return res.status(503).json({ detail: 'Online payment is not configured yet.' });
+  }
+
+  try {
+    const billNo = cleanBillNo(req.body.billNo);
+    const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+
+    if (!billNo || !/^[A-Z0-9]{4,12}$/.test(code)) {
+      await recordFailure(ipKey, LIMITS.publicTrackIp);
+      return res.status(400).json({ detail: 'Invalid Bill Number or Unique Code.' });
+    }
+
+    const bill = await dbGet(
+      'SELECT * FROM bills WHERE LOWER(TRIM(billNo)) = LOWER(?) AND UPPER(TRIM(tracking_code)) = ?',
+      [billNo, code]
+    );
+    if (!bill) {
+      await recordFailure(ipKey, LIMITS.publicTrackIp);
+      return res.status(404).json({ detail: 'Bill not found.' });
+    }
+
+    const pendingNow = Math.max(0, Number(bill.pending) || 0);
+    if (pendingNow <= 0) return res.status(400).json({ detail: 'This bill is already fully paid.' });
+
+    const requestedAmt = req.body.payAmount !== undefined ? Number(req.body.payAmount) : pendingNow;
+    const chargeAmt = Number.isFinite(requestedAmt) && requestedAmt > 0 && requestedAmt <= pendingNow + 0.001
+      ? requestedAmt
+      : pendingNow;
+
+    const order = await rzp.orders.create({
+      amount: Math.round(chargeAmt * 100),
+      currency: 'INR',
+      receipt: `bill_${bill.id}_${Date.now()}`.slice(0, 40),
+      notes: {
+        bill_id: String(bill.id),
+        bill_no: String(bill.billNo),
+      },
+    });
+
+    await clearFailures(ipKey);
+    res.json({
+      orderId: order.id,
+      amount: order.amount,
+      currency: order.currency || 'INR',
+      keyId: RAZORPAY_KEY_ID,
+      merchant_name: MERCHANT_NAME,
+      billNo: bill.billNo,
+      name: bill.name,
+      phone: bill.phone,
     });
   } catch (err) {
-    if (err.name === 'TimeoutError') {
-      throw new Error('The server took too long to respond. Check your connection and try again.');
-    }
-    if (err instanceof TypeError) {
-      const launchHint = window.location.protocol === 'file:'
-        ? 'Start it with `npm run dev`.'
-        : 'Check that the backend is running.';
-      throw new Error(`Cannot reach the backend at ${apiBase || window.location.origin}. ${launchHint}`);
-    }
-    throw err;
+    console.error('[RAZORPAY CREATE ORDER]', err);
+    const detail = err?.error?.description || err?.message || 'Razorpay order create fail koreche.';
+    res.status(502).json({ detail });
   }
-  let data = {};
-  try { data = await res.json(); } catch {}
-  if (!res.ok) {
-    const detail = Array.isArray(data.detail)
-      ? data.detail.map((d) => d.msg).join(', ')
-      : data.detail;
-    const err = new Error(detail || `Request failed (${res.status})`);
-    err.status = res.status;
-    throw err;
+}));
+
+app.post('/api/public/razorpay/verify', ah(async (req, res) => {
+  const ip = clientIp(req);
+  const ipKey = `pub-track:${ip}`;
+  const locked = await lockedForMs(ipKey);
+  if (locked) return sendTooMany(res, locked);
+
+  const rzp = getRazorpay();
+  if (!rzp) {
+    return res.status(503).json({ detail: 'Online payment is not configured yet.' });
   }
-  return wantHeaders ? { data, headers: res.headers } : data;
-}
 
-const validateName = (name) => /^[a-zA-Z\s]{1,80}$/.test(name.trim());
-const validateUserId = (userId) => /^[a-zA-Z]{2,32}$/.test(userId.trim());
-const validatePhone = (phone) => /^[0-9]{10}$/.test(phone);
-const validateEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim());
+  const billNo = cleanBillNo(req.body.billNo);
+  const code = String(req.body.code ?? '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const orderId = String(req.body.razorpay_order_id ?? '').trim();
+  const paymentId = String(req.body.razorpay_payment_id ?? '').trim();
+  const signature = String(req.body.razorpay_signature ?? '').trim();
 
-const formatDateDDMMYY = (value) => {
-  if (!value) return '—';
-  const date = new Date(value);
-  if (Number.isNaN(date.getTime())) return '—';
-  return new Intl.DateTimeFormat('en-GB', {
-    timeZone: 'Asia/Kolkata',
-    day: '2-digit',
-    month: '2-digit',
-    year: '2-digit',
-  }).format(date).replace(/\//g, '-');
-};
-
-const parseDeliveryDateInput = (value) => {
-  const match = /^(\d{2})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return null;
-  const day = Number(match[1]);
-  const month = Number(match[2]);
-  const year = 2000 + Number(match[3]);
-  const date = new Date(Date.UTC(year, month - 1, day));
-  if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) {
-    return null;
+  if (!billNo || !/^[A-Z0-9]{4,12}$/.test(code) || !orderId || !paymentId || !signature) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Missing required payment verification fields.' });
   }
-  return `${year}-${match[2]}-${match[1]}`;
-};
 
-const getLocalDateKey = (d = new Date()) => [
-  d.getFullYear(),
-  String(d.getMonth() + 1).padStart(2, '0'),
-  String(d.getDate()).padStart(2, '0'),
-].join('-');
-
-const getBillWorkStage = (bill) => {
-  if (bill.work_completed_by) return 'completed';
-  if (bill.work_status === 'in_progress') return 'in_progress';
-  return 'received';
-};
-
-/* ---------------- Icons ---------------- */
-const svgBase = {
-  width: 18,
-  height: 18,
-  viewBox: '0 0 24 24',
-  fill: 'none',
-  stroke: 'currentColor',
-  strokeWidth: 1.8,
-  strokeLinecap: 'round',
-  strokeLinejoin: 'round',
-  'aria-hidden': 'true',
-};
-
-const IconBills = () => <svg {...svgBase}><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="13" y2="17"/></svg>;
-const IconUsers = () => <svg {...svgBase}><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M23 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>;
-const IconStats = () => <svg {...svgBase}><line x1="18" y1="20" x2="18" y2="10"/><line x1="12" y1="20" x2="12" y2="4"/><line x1="6" y1="20" x2="6" y2="14"/></svg>;
-const IconSettings = () => <svg {...svgBase}><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>;
-const IconSearch = () => <svg {...svgBase}><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>;
-const IconBell = () => <svg {...svgBase}><path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/></svg>;
-const IconTrack = () => <svg {...svgBase}><path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/></svg>;
-const IconDownload = () => <svg {...svgBase}><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>;
-const IconEye = () => <svg {...svgBase}><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>;
-const IconEyeOff = () => <svg {...svgBase}><path d="M3 3l18 18"/><path d="M10.6 5.1A9.7 9.7 0 0 1 12 5c6.5 0 10 7 10 7a17.6 17.6 0 0 1-3.1 4M6.6 6.6C3.7 8.6 2 12 2 12s3.5 7 10 7a9.8 9.8 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>;
-const IconCamera = () => <svg {...svgBase} width={15} height={15}><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>;
-const IconLogout = () => <svg {...svgBase}><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/></svg>;
-const IconSun = () => <svg {...svgBase}><circle cx="12" cy="12" r="5"/><line x1="12" y1="1" x2="12" y2="3"/><line x1="12" y1="21" x2="12" y2="23"/><line x1="4.22" y1="4.22" x2="5.64" y2="5.64"/><line x1="18.36" y1="18.36" x2="19.78" y2="19.78"/><line x1="1" y1="12" x2="3" y2="12"/><line x1="21" y1="12" x2="23" y2="12"/><line x1="4.22" y1="19.78" x2="5.64" y2="18.36"/><line x1="18.36" y1="5.64" x2="19.78" y2="4.22"/></svg>;
-const IconMoon = () => <svg {...svgBase}><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>;
-
-function PasswordToggle({ shown, onToggle }) {
-  return (
-    <button
-      type="button"
-      onClick={onToggle}
-      aria-label={shown ? 'Hide password' : 'Show password'}
-      className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-gray-500 hover:bg-purple-50 hover:text-purple-700"
-    >
-      {shown ? <IconEyeOff /> : <IconEye />}
-    </button>
+  const bill = await dbGet(
+    'SELECT * FROM bills WHERE LOWER(TRIM(billNo)) = LOWER(?) AND UPPER(TRIM(tracking_code)) = ?',
+    [billNo, code]
   );
-}
+  if (!bill) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(404).json({ detail: 'Bill not found.' });
+  }
 
-function ActionConfirmDialog({ theme, title, message, acceptLabel = 'Confirm', danger = false, onAccept, onCancel }) {
-  const isDark = theme === 'dark';
-  return (
-    <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <div role="alertdialog" aria-modal="true" className={`pop-in w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl ${isDark ? 'border-gray-700 bg-[#1a1f2e] text-white' : 'border-gray-200 bg-white text-gray-900'}`}>
-        <div className={`h-1 ${danger ? 'bg-red-600' : 'bg-violet-600'}`} />
-        <div className="p-6">
-          <h2 className="text-lg font-bold">{title}</h2>
-          <p className="mt-2 text-sm leading-relaxed opacity-75">{message}</p>
-          <div className="mt-6 flex justify-end gap-4">
-            <button type="button" onClick={onCancel} className={`rounded-lg px-4 py-2 text-sm font-semibold ${isDark ? 'text-gray-300 hover:bg-gray-800' : 'text-purple-700 hover:bg-purple-50'}`}>
-              Cancel
-            </button>
-            <button type="button" onClick={onAccept} className={`rounded-lg px-5 py-2 text-sm font-semibold text-white shadow-sm ${danger ? 'bg-red-600 hover:bg-red-700' : 'bg-violet-600 hover:bg-violet-700'}`}>
-              {acceptLabel}
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
+  const expectedSig = crypto
+    .createHmac('sha256', RAZORPAY_KEY_SECRET)
+    .update(`${orderId}|${paymentId}`)
+    .digest('hex');
+
+  const sigBuf = Buffer.from(signature, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Payment signature verification failed.' });
+  }
+
+  if (bill.last_payment_ref === paymentId) {
+    await clearFailures(ipKey);
+    return res.json(toPublicTrackPayload(bill));
+  }
+
+  const rzpOrder = await rzp.orders.fetch(orderId);
+  const orderBillId = String(rzpOrder?.notes?.bill_id || '');
+  const orderBillNo = String(rzpOrder?.notes?.bill_no || rzpOrder?.notes?.billNo || '');
+
+  const matchesBill =
+    (orderBillId && orderBillId === String(bill.id)) ||
+    (orderBillNo && orderBillNo === String(bill.billNo));
+
+  if (!rzpOrder || !matchesBill) {
+    await recordFailure(ipKey, LIMITS.publicTrackIp);
+    return res.status(400).json({ detail: 'Payment order does not match this bill.' });
+  }
+
+  const paidAmount = Math.round(Number(rzpOrder.amount) || 0) / 100;
+  if (!Number.isFinite(paidAmount) || paidAmount <= 0) {
+    return res.status(400).json({ detail: 'Invalid payment amount.' });
+  }
+
+  const amount = Number(bill.amount) || 0;
+  const currentDown = Number(bill.down) || 0;
+  const newDown = Math.min(amount, Math.round((currentDown + paidAmount) * 100) / 100);
+  const newPending = Math.max(0, Math.round((amount - newDown) * 100) / 100);
+  const nowIso = new Date().toISOString();
+
+  const upd = await dbRun(
+    `UPDATE bills
+     SET down = ?, pending = ?, last_payment_method = ?, last_payment_ref = ?, last_payment_at = ?
+     WHERE id = ? AND down = ?`,
+    [newDown, newPending, 'Razorpay UPI', paymentId, nowIso, Number(bill.id), currentDown]
   );
-}
 
-function TextEntryDialog({ theme, title, label, initialValue = '', password = false, onSubmit, onCancel }) {
-  const [value, setValue] = useState(initialValue);
-  const [shown, setShown] = useState(false);
-  const isDark = theme === 'dark';
-  return (
-    <div className="fixed inset-0 z-[150] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs">
-      <form onSubmit={(e) => { e.preventDefault(); onSubmit(value); }} className={`pop-in w-full max-w-md overflow-hidden rounded-2xl border shadow-2xl ${isDark ? 'border-gray-700 bg-[#1a1f2e] text-white' : 'border-gray-200 bg-white text-gray-900'}`}>
-        <div className="h-1 bg-violet-600" />
-        <div className="p-6">
-          <h2 className="text-lg font-bold">{title}</h2>
-          <label className="mt-4 block text-sm font-medium">
-            {label}
-            <div className="relative mt-2">
-              <input
-                autoFocus
-                type={password && !shown ? 'password' : 'text'}
-                minLength={password ? MIN_PASSWORD_LENGTH : undefined}
-                required
-                value={value}
-                onChange={(e) => setValue(e.target.value)}
-                autoComplete={password ? 'new-password' : 'off'}
-                {...(password ? PRIVATE_FIELD : {})}
-                className={`ref-input ${password ? 'pr-11' : ''}`}
-              />
-              {password && <PasswordToggle shown={shown} onToggle={() => setShown(!shown)} />}
-            </div>
-          </label>
-          {password && <p className="mt-2 text-xs opacity-65">Minimum {MIN_PASSWORD_LENGTH} characters.</p>}
-          <div className="mt-6 flex justify-end gap-4">
-            <button type="button" onClick={onCancel} className={`rounded-lg px-4 py-2 text-sm font-semibold ${isDark ? 'text-gray-300 hover:bg-gray-800' : 'text-purple-700 hover:bg-purple-50'}`}>Cancel</button>
-            <button type="submit" className="rounded-lg bg-violet-600 px-5 py-2 text-sm font-semibold text-white hover:bg-violet-700">Continue</button>
-          </div>
-        </div>
-      </form>
-    </div>
-  );
-}
-
-function HeaderClock() {
-  const [now, setNow] = useState(() => new Date());
-  useEffect(() => {
-    const t = setInterval(() => setNow(new Date()), 1000);
-    return () => clearInterval(t);
-  }, []);
-  return (
-    <span className="hidden lg:inline-flex items-center gap-2 rounded-full bg-white/15 px-3 py-1 text-xs font-medium text-white/95">
-      <span>{now.toLocaleDateString()}</span>
-      <span className="opacity-50">•</span>
-      <span className="font-mono">{now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}</span>
-    </span>
-  );
-}
-
-function DisclaimerFooter({ theme }) {
-  const [open, setOpen] = useState(false);
-  const isDark = theme === 'dark';
-  return (
-    <footer className={`safe-bottom mt-auto border-t px-6 pt-4 text-center text-xs ${isDark ? 'border-gray-800 bg-[#141824] text-gray-400' : 'border-gray-200 bg-white text-gray-500'}`}>
-      <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1">
-        <span><strong>© 2026 Kalyani Embroidery</strong></span>
-        <span>|</span>
-        <span>Developed by <strong>Santanu Ghorai</strong> (<a href="mailto:santanughorai@in-ind.in" className="text-violet-600 hover:underline">santanughorai@in-ind.in</a>)</span>
-        <span>|</span>
-        <button type="button" onClick={() => setOpen(!open)} className="text-violet-600 hover:underline">
-          {open ? 'Hide Disclaimer' : 'Disclaimer'}
-        </button>
-      </div>
-      {open && (
-        <div className={`mx-auto mt-3 max-w-3xl rounded-xl border p-4 text-left leading-relaxed ${isDark ? 'border-gray-700 bg-[#1c2131] text-gray-300' : 'border-gray-200 bg-gray-50 text-gray-600'}`}>
-          <p><strong>Private Property:</strong> This Bill Management System is the confidential property of Kalyani Embroidery. Authorized personnel only. Customer tracking links expose only non-sensitive order status and billing summary with exact Bill Number + Unique Code verification.</p>
-        </div>
-      )}
-    </footer>
-  );
-}
-
-/* ---------------- Customer Public Auto-Track Screen ---------------- */
-function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
-  const initialParams = new URLSearchParams(window.location.search);
-  const initialBillNo = (initialParams.get('billNo') || '').trim();
-  const initialCode = (initialParams.get('code') || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
-
-  const [billNo, setBillNo] = useState(initialBillNo);
-  const [code, setCode] = useState(initialCode);
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const autoCheckedRef = useRef(false);
-
-  const runLookup = useCallback(async (bNo, uCode) => {
-    const cleanBillNo = String(bNo || '').trim();
-    const cleanCode = String(uCode || '').trim().toUpperCase().replace(/\s+/g, '');
-    if (!cleanBillNo || !cleanCode) {
-      setError('Please enter both Bill Number and Unique Code.');
-      setResult(null);
-      return;
+  if (Number(upd.rowsAffected) === 0) {
+    const latest = await dbGet('SELECT * FROM bills WHERE id = ?', [Number(bill.id)]);
+    if (latest && latest.last_payment_ref === paymentId) {
+      await clearFailures(ipKey);
+      return res.json(toPublicTrackPayload(latest));
     }
-    setBusy(true);
-    setError('');
-    try {
-      const data = await api('/api/public/track', {
-        method: 'POST',
-        body: { billNo: cleanBillNo, code: cleanCode },
-      });
-      setResult(data);
-    } catch (err) {
-      setResult(null);
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  }, []);
+    return res.status(409).json({ detail: 'This bill was updated concurrently. Please refresh status.' });
+  }
 
-  const [justPaidBanner, setJustPaidBanner] = useState(false);
-  const [razorpayBusy, setRazorpayBusy] = useState(false);
-
-  const handlePayWithRazorpay = async () => {
-    if (!result || Number(result.pending) <= 0 || razorpayBusy) return;
-    if (!window.Razorpay) {
-      setError('Razorpay checkout script failed to load. Please refresh the page and try again.');
-      return;
-    }
-    setRazorpayBusy(true);
-    setError('');
-    try {
-      const cleanCode = code.trim().toUpperCase();
-      const order = await api('/api/public/razorpay/create-order', {
-        method: 'POST',
-        body: {
-          billNo: result.billNo,
-          code: cleanCode,
-        },
-      });
-
-      const options = {
-        key: order.keyId || order.key_id,
-        amount: order.amount,
-        currency: order.currency || 'INR',
-        name: 'Kalyani Embroidery',
-        description: `Bill #${result.billNo} — Due Payment`,
-        order_id: order.orderId || order.order_id,
-        prefill: {
-          name: order.name || result.name || '',
-          contact: order.phone || '',
-        },
-        theme: { color: '#7c3aed' },
-        method: {
-          upi: true,
-          card: false,
-          netbanking: false,
-          wallet: false,
-          emi: false,
-          paylater: false,
-        },
-        handler: async (response) => {
-          try {
-            const verified = await api('/api/public/razorpay/verify', {
-              method: 'POST',
-              body: {
-                billNo: result.billNo,
-                code: cleanCode,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-              },
-            });
-            setResult(verified);
-            if (Number(verified.pending) <= 0) {
-              setJustPaidBanner(true);
-            }
-          } catch (err) {
-            setError(err.message || 'Payment verification failed. Please contact the shop with your payment ID.');
-          } finally {
-            setRazorpayBusy(false);
-          }
-        },
-        modal: {
-          ondismiss: () => setRazorpayBusy(false),
-        },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.on('payment.failed', (resp) => {
-        setError(resp?.error?.description || 'Payment failed. Please try again.');
-        setRazorpayBusy(false);
-      });
-      rzp.open();
-    } catch (err) {
-      setError(err.message || 'Could not start online payment.');
-      setRazorpayBusy(false);
-    }
-  };
-
-  // Automatically look up if customer opened the WhatsApp auto-link (/track?billNo=...&code=...)
-  useEffect(() => {
-    if (!autoCheckedRef.current && initialBillNo && initialCode) {
-      autoCheckedRef.current = true;
-      runLookup(initialBillNo, initialCode);
-    }
-  }, [initialBillNo, initialCode, runLookup]);
-
-  // Auto-refresh status every 6 seconds while due > 0 so "Payment Done" appears automatically once recorded
-  useEffect(() => {
-    if (!result || Number(result.pending) <= 0) return;
-    const t = setInterval(async () => {
-      if (document.hidden) return;
-      try {
-        const fresh = await api('/api/public/track', {
-          method: 'POST',
-          body: { billNo: result.billNo, code: code.trim().toUpperCase() },
-        });
-        if (Number(fresh.pending) <= 0 && Number(result.pending) > 0) {
-          setJustPaidBanner(true);
-        }
-        setResult(fresh);
-      } catch {}
-    }, 6000);
-    return () => clearInterval(t);
-  }, [result, code]);
-
-  const handleSubmit = (e) => {
-    e.preventDefault();
-    runLookup(billNo, code);
-  };
-
-  const stageStep = result
-    ? result.work_status === 'completed' ? 3 : result.work_status === 'in_progress' ? 2 : 1
-    : 0;
-
-  return (
-    <div className="ref-auth-bg flex min-h-screen flex-col">
-      <header className="safe-top-header safe-x bg-gray-900 text-white shadow-sm">
-        <div className="mx-auto flex max-w-4xl items-center justify-between py-3.5">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 font-bold">K</div>
-            <div>
-              <p className="text-sm font-bold leading-tight">Kalyani Embroidery</p>
-              <p className="text-[11px] text-gray-400">Customer Order & Due Tracker</p>
-            </div>
-          </div>
-          {showLoginLink && onGoLogin && (
-            <button type="button" onClick={onGoLogin} className="rounded-lg bg-white/15 px-3 py-1.5 text-xs font-semibold hover:bg-white/25">
-              Staff Login
-            </button>
-          )}
-        </div>
-      </header>
-
-      <main className="flex flex-1 items-center justify-center px-4 py-8">
-        <div className="pop-in w-full max-w-lg rounded-2xl border border-gray-200 bg-white p-6 shadow-xl sm:p-8">
-          <div className="mb-5 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-100 text-violet-700">
-              <IconTrack />
-            </div>
-            <h1 className="text-2xl font-bold text-gray-900">Track Your Order & Bill</h1>
-            <p className="mt-1 text-sm text-gray-500">
-              WhatsApp-এ পাওয়া Bill Number এবং Unique Code দিয়ে আপনার কাজের অবস্থা ও বাকি টাকা দেখুন।
-            </p>
-          </div>
-
-          {error && (
-            <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">
-              {error}
-            </div>
-          )}
-
-          <form onSubmit={handleSubmit} className="space-y-4">
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-              <div>
-                <label htmlFor="track-billno" className="mb-1 block text-xs font-semibold text-gray-700">Bill Number*</label>
-                <input
-                  id="track-billno"
-                  type="text"
-                  required
-                  maxLength={50}
-                  value={billNo}
-                  onChange={(e) => setBillNo(e.target.value)}
-                  placeholder="যেমন: 0001"
-                  className="ref-input"
-                />
-              </div>
-              <div>
-                <label htmlFor="track-code" className="mb-1 block text-xs font-semibold text-gray-700">Unique Code*</label>
-                <input
-                  id="track-code"
-                  type="text"
-                  required
-                  maxLength={20}
-                  value={code}
-                  onChange={(e) => setCode(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
-                  placeholder="যেমন: K7P9M2"
-                  className="ref-input font-mono uppercase tracking-widest"
-                />
-              </div>
-            </div>
-            <button type="submit" disabled={busy} className="w-full rounded-xl bg-violet-600 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-violet-700 disabled:opacity-60">
-              {busy ? 'Searching…' : 'Check Bill Status'}
-            </button>
-          </form>
-
-          {result && (
-            <div className="mt-6 rounded-2xl border border-purple-200 bg-purple-50/40 p-5">
-              <div className="flex items-start justify-between gap-4 border-b border-purple-100 pb-3">
-                <div>
-                  <span className="text-xs font-semibold uppercase tracking-wider text-purple-700">Bill #{result.billNo}</span>
-                  <h2 className="text-lg font-bold text-gray-900">{result.name}</h2>
-                  {result.created_at && <p className="text-xs text-gray-500">Order Date: {formatDateDDMMYY(result.created_at)}</p>}
-                </div>
-                <span className={`rounded-full px-3 py-1 text-xs font-bold ${
-                  result.work_status === 'completed'
-                    ? 'bg-emerald-100 text-emerald-800'
-                    : result.work_status === 'in_progress'
-                      ? 'bg-blue-100 text-blue-800'
-                      : 'bg-amber-100 text-amber-800'
-                }`}>
-                  {result.work_status === 'completed'
-                    ? 'Ready / সম্পন্ন'
-                    : result.work_status === 'in_progress'
-                      ? 'In Progress / কাজ চলছে'
-                      : 'Order Received'}
-                </span>
-              </div>
-
-              {/* 3-Step Order Progress Bar */}
-              <div className="my-4 grid grid-cols-3 gap-2 text-center text-[11px] font-semibold">
-                {[
-                  { step: 1, label: 'Order Received' },
-                  { step: 2, label: 'কাজ চলছে' },
-                  { step: 3, label: 'কাজ সম্পন্ন' },
-                ].map((s) => (
-                  <div key={s.step} className="flex flex-col items-center gap-2">
-                    <div className={`h-2 w-full rounded-full ${stageStep >= s.step ? 'bg-violet-600' : 'bg-gray-200'}`} />
-                    <span className={stageStep >= s.step ? 'text-violet-800' : 'text-gray-400'}>{s.label}</span>
-                  </div>
-                ))}
-              </div>
-
-              <div className="space-y-2 text-sm text-gray-800">
-                {result.item && (
-                  <div className="flex justify-between gap-4">
-                    <span className="text-gray-500">Item</span>
-                    <span className="font-semibold text-right">{result.item}</span>
-                  </div>
-                )}
-                <div className="flex justify-between gap-4">
-                  <span className="text-gray-500">Delivery Date</span>
-                  <span className="font-semibold">{formatDateDDMMYY(result.delivery_date)}</span>
-                </div>
-                {result.work_status === 'in_progress' && result.assigned_to_name && (
-                  <div className="flex justify-between gap-4">
-                    <span className="text-gray-500">কাজ করছেন</span>
-                    <span className="font-semibold text-blue-700">{result.assigned_to_name}</span>
-                  </div>
-                )}
-                {result.work_status === 'completed' && result.work_completed_by_name && (
-                  <div className="flex justify-between gap-4">
-                    <span className="text-gray-500">কাজ সম্পন্ন করেছেন</span>
-                    <span className="font-semibold text-emerald-700">{result.work_completed_by_name}</span>
-                  </div>
-                )}
-                {result.work_status === 'completed' && result.work_completed_at && (
-                  <div className="flex justify-between gap-4">
-                    <span className="text-gray-500">সম্পন্ন তারিখ</span>
-                    <span className="font-medium">{formatDateDDMMYY(result.work_completed_at)}</span>
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-4 grid grid-cols-3 gap-4 rounded-xl border border-gray-200 bg-white p-3 text-center">
-                <div>
-                  <p className="text-[11px] text-gray-500">Total</p>
-                  <p className="text-sm font-bold text-gray-900">₹{result.amount}</p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-gray-500">Paid / জমা</p>
-                  <p className="text-sm font-bold text-emerald-600">₹{result.down}</p>
-                </div>
-                <div>
-                  <p className="text-[11px] text-gray-500">Due / বাকি</p>
-                  <p className={`text-sm font-bold ${result.pending > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                    {result.pending > 0 ? `₹${result.pending}` : '₹0 (Paid)'}
-                  </p>
-                </div>
-              </div>
-
-              {Number(result.pending) <= 0 && (
-                <div className="pop-in mt-4 rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-center shadow-xs">
-                  <div className="mx-auto mb-1.5 flex h-11 w-11 items-center justify-center rounded-full bg-emerald-600 text-xl font-bold text-white shadow">
-                    ✓
-                  </div>
-                  <p className="text-base font-extrabold text-emerald-800">
-                    {justPaidBanner ? '🎉 Payment Done! পেমেন্ট সম্পন্ন হয়েছে' : '✅ Payment Done (সম্পূর্ণ পরিশোধিত)'}
-                  </p>
-                  <p className="mt-0.5 text-xs text-emerald-700">
-                    মোট ₹{result.amount} টাকা পরিশোধ হয়েছে — কোনো বাকি নেই।
-                  </p>
-                  {(result.last_payment_method || result.last_payment_ref || result.last_payment_at) && (
-                    <p className="mt-1.5 text-[11px] text-emerald-700/90">
-                      {result.last_payment_method ? `Method: ${result.last_payment_method}` : ''}
-                      {result.last_payment_ref ? ` · Ref: ${result.last_payment_ref}` : ''}
-                      {result.last_payment_at ? ` · ${formatDateDDMMYY(result.last_payment_at)}` : ''}
-                    </p>
-                  )}
-                </div>
-              )}
-
-              {Number(result.pending) > 0 && (
-                <div className="mt-4 rounded-xl border border-violet-200 bg-white p-4 text-center">
-                  <p className="text-xs font-bold text-violet-800">💳 Pay Remaining Due (₹{result.pending})</p>
-                  {result.razorpay_enabled ? (
-                    <div className="mt-3">
-                      <button
-                        type="button"
-                        onClick={handlePayWithRazorpay}
-                        disabled={razorpayBusy}
-                        className="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-violet-700 disabled:opacity-60"
-                      >
-                        {razorpayBusy ? 'Opening Razorpay…' : `⚡ Pay ₹${result.pending} via UPI (Razorpay)`}
-                      </button>
-                      <p className="mt-2 text-[11px] text-gray-500">
-                        Pay via UPI (QR / GPay / PhonePe / Paytm) · Instant automatic confirmation
-                      </p>
-                    </div>
-                  ) : (
-                    <p className="mt-2 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-800">
-                      Online payment (Razorpay) is currently unavailable. Please pay at the shop.
-                    </p>
-                  )}
-                </div>
-              )}
-            </div>
-          )}
-        </div>
-      </main>
-      <DisclaimerFooter theme="light" />
-    </div>
-  );
-}
-
-/* ---------------- Forgot Password Screen ---------------- */
-function ForgotPasswordScreen({ onBack }) {
-  const [step, setStep] = useState('request');
-  const [userId, setUserId] = useState('');
-  const [otp, setOtp] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const sendOtp = async (e) => {
-    e.preventDefault();
-    if (!validateUserId(userId)) {
-      setError('User ID must contain only letters');
-      return;
-    }
-    setBusy(true); setError(''); setNotice('');
-    try {
-      const data = await api('/api/forgot-password/send', {
-        method: 'POST',
-        body: { user_id: userId.trim() },
-      });
-      setNotice(data.message);
-      setStep('reset');
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const resetPassword = async (e) => {
-    e.preventDefault();
-    setError(''); setNotice('');
-    if (!/^[0-9]{6}$/.test(otp)) return setError('OTP must be 6 digits');
-    if (newPassword.length < MIN_PASSWORD_LENGTH) return setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
-    if (newPassword !== confirmPassword) return setError('Passwords do not match');
-
-    setBusy(true);
-    try {
-      const data = await api('/api/forgot-password/reset', {
-        method: 'POST',
-        body: { user_id: userId.trim(), otp, password: newPassword },
-      });
-      setNotice(data.message);
-      setStep('done');
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="ref-auth-bg flex min-h-screen flex-col">
-      <main className="flex flex-1 items-center justify-center px-4 py-8">
-        <div className="pop-in w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-xl sm:p-8">
-          <div className="mb-5 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-lg font-bold text-white">K</div>
-            <h1 className="text-2xl font-bold text-gray-900">Reset Password</h1>
-            <p className="mt-1 text-sm text-gray-500">
-              {step === 'request' ? 'Enter your User ID to receive a 6-digit email OTP.' : step === 'reset' ? 'Enter the 6-digit OTP sent to your email and choose a new password.' : 'Your password has been updated.'}
-            </p>
-          </div>
-
-          {error && <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
-          {notice && <div role="status" className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-700">{notice}</div>}
-
-          {step === 'request' && (
-            <form onSubmit={sendOtp} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-700">User ID*</label>
-                <input type="text" required value={userId} onChange={(e) => setUserId(e.target.value.replace(/[^a-zA-Z]/g, ''))} placeholder="username" className="ref-input" />
-              </div>
-              <button type="submit" disabled={busy} className="w-full rounded-xl bg-violet-600 py-2.5 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-60">
-                {busy ? 'Sending OTP…' : 'Send Email OTP'}
-              </button>
-            </form>
-          )}
-
-          {step === 'reset' && (
-            <form onSubmit={resetPassword} className="space-y-4">
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-700">6-Digit OTP*</label>
-                <input type="text" inputMode="numeric" required maxLength={6} value={otp} onChange={(e) => setOtp(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))} placeholder="000000" className="ref-input font-mono tracking-widest" {...PRIVATE_FIELD} />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-700">New Password*</label>
-                <div className="relative">
-                  <input type={showPassword ? 'text' : 'password'} required minLength={MIN_PASSWORD_LENGTH} value={newPassword} onChange={(e) => setNewPassword(e.target.value)} placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`} className="ref-input pr-11" {...PRIVATE_FIELD} />
-                  <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
-                </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold text-gray-700">Confirm Password*</label>
-                <input type={showPassword ? 'text' : 'password'} required minLength={MIN_PASSWORD_LENGTH} value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} placeholder="Re-enter password" className="ref-input" {...PRIVATE_FIELD} />
-              </div>
-              <button type="submit" disabled={busy} className="w-full rounded-xl bg-violet-600 py-2.5 text-sm font-semibold text-white hover:bg-violet-700 disabled:opacity-60">
-                {busy ? 'Updating…' : 'Reset Password'}
-              </button>
-            </form>
-          )}
-
-          <div className="mt-4 text-center">
-            <button type="button" onClick={onBack} className="text-sm font-semibold text-violet-700 hover:underline">
-              ← Back to Sign In
-            </button>
-          </div>
-        </div>
-      </main>
-      <DisclaimerFooter theme="light" />
-    </div>
-  );
-}
-
-/* ---------------- Login Screen ---------------- */
-function LoginScreen({ onLogin, onOpenTrack }) {
-  const [userId, setUserId] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showForgot, setShowForgot] = useState(false);
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-
-  const submitPassword = async (e) => {
-    e.preventDefault();
-    if (!validateUserId(userId)) {
-      setError('User ID must contain only letters');
-      return;
-    }
-    setBusy(true); setError('');
-    try {
-      const data = await api('/api/login', {
-        method: 'POST',
-        body: { user_id: userId.trim(), password },
-      });
-      onLogin(data);
-    } catch (err) {
-      setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (showForgot) return <ForgotPasswordScreen onBack={() => setShowForgot(false)} />;
-
-  return (
-    <div className="ref-auth-bg flex min-h-screen flex-col">
-      <main className="flex flex-1 items-center justify-center px-4 py-8">
-        <div className="pop-in w-full max-w-md rounded-2xl border border-gray-200 bg-white p-6 shadow-xl sm:p-8">
-          <div className="mb-5 text-center">
-            <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-violet-600 text-xl font-bold text-white shadow-sm">K</div>
-            <h1 className="text-2xl font-bold text-gray-900">Kalyani Embroidery</h1>
-            <p className="mt-1 text-sm text-gray-500">Bill & Order Management Portal</p>
-          </div>
-
-          {error && <div role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
-
-          <form onSubmit={submitPassword} className="space-y-4">
-            <div>
-              <label htmlFor="login-user" className="mb-1 block text-xs font-semibold text-gray-700">User ID*</label>
-              <input
-                id="login-user"
-                type="text"
-                required
-                value={userId}
-                onChange={(e) => setUserId(e.target.value.replace(/[^a-zA-Z]/g, ''))}
-                autoComplete="username"
-                placeholder="Enter your User ID"
-                className="ref-input"
-              />
-            </div>
-
-            <div>
-              <div className="mb-1 flex items-center justify-between">
-                <label htmlFor="login-password" className="text-xs font-semibold text-gray-700">Password*</label>
-                <button type="button" onClick={() => setShowForgot(true)} className="text-xs font-semibold text-violet-700 hover:underline">
-                  Forgot Password?
-                </button>
-              </div>
-              <div className="relative">
-                <input
-                  id="login-password"
-                  type={showPassword ? 'text' : 'password'}
-                  required
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  autoComplete="current-password"
-                  placeholder="••••••••"
-                  className="ref-input pr-11"
-                  {...PRIVATE_FIELD}
-                />
-                <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
-              </div>
-            </div>
-
-            <button type="submit" disabled={busy} className="w-full rounded-xl bg-violet-600 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-violet-700 disabled:opacity-60">
-              {busy ? 'Signing in…' : 'Sign In'}
-            </button>
-          </form>
-
-          {onOpenTrack && (
-            <div className="mt-6 border-t border-gray-100 pt-4 text-center">
-              <button type="button" onClick={onOpenTrack} className="inline-flex items-center gap-1.5 text-sm font-semibold text-violet-700 hover:underline">
-                <IconTrack /> Customer Order & Due Check →
-              </button>
-            </div>
-          )}
-        </div>
-      </main>
-      <DisclaimerFooter theme="light" />
-    </div>
-  );
-}
-
-/* ---------------- Refrens-style Add New User Modal ---------------- */
-function AddNewUserModal({ theme, onClose, onCreated, request }) {
-  const isDark = theme === 'dark';
-  const [form, setForm] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    designation: '',
-    role: 'employee',
-    password: '',
-  });
-  const [showPassword, setShowPassword] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-    if (!validateName(form.name)) return setError('Name must contain only letters and spaces');
-    if (!validateEmail(form.email)) return setError('Please enter a valid email address');
-    if (form.phone && !validatePhone(form.phone)) return setError('Phone must be 10 digits');
-    if (!form.role) return setError('Please select a Business Role');
-    if (form.password.length < MIN_PASSWORD_LENGTH) return setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
-
-    setBusy(true);
-    try {
-      const created = await request('/api/users', { method: 'POST', body: form });
-      onCreated(created);
-    } catch (err) {
-      if (err.status !== 401) setError(err.message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-[130] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={onClose}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        onClick={(e) => e.stopPropagation()}
-        className={`pop-in relative w-full max-w-lg rounded-2xl border shadow-2xl ${isDark ? 'border-gray-700 bg-[#1a1f2e] text-white' : 'border-gray-200 bg-white text-gray-900'}`}
-      >
-        <button
-          type="button"
-          onClick={onClose}
-          aria-label="Close modal"
-          className="absolute -right-2 -top-2 flex h-8 w-8 items-center justify-center rounded-full bg-gray-900 text-sm font-bold text-white shadow-lg hover:bg-gray-700"
-        >
-          ✕
-        </button>
-
-        <div className={`border-b px-6 py-4 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-          <h2 className="text-lg font-bold">Add New User</h2>
-        </div>
-
-        <form onSubmit={handleSubmit} className="space-y-4 px-6 py-5">
-          {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{error}</div>}
-
-          <div>
-            <label className="mb-1 block text-sm font-semibold">
-              Name<span className="text-red-500">*</span>
-            </label>
-            <input
-              type="text"
-              required
-              placeholder="Full name (letters only)"
-              value={form.name}
-              onChange={(e) => setForm({ ...form, name: e.target.value.replace(/[^a-zA-Z\s]/g, '') })}
-              className="ref-input"
-            />
-          </div>
-
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-            <div>
-              <label className="mb-1 block text-sm font-semibold">
-                Email<span className="text-red-500">*</span>
-              </label>
-              <input
-                type="email"
-                required
-                placeholder="name@example.com"
-                value={form.email}
-                onChange={(e) => setForm({ ...form, email: e.target.value })}
-                className="ref-input"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-sm font-semibold">Phone (Optional)</label>
-              <div className="flex">
-                <span className={`inline-flex items-center rounded-l-lg border border-r-0 px-2.5 text-xs font-semibold ${isDark ? 'border-gray-700 bg-gray-800 text-gray-300' : 'border-gray-300 bg-gray-50 text-gray-600'}`}>+91</span>
-                <input
-                  type="text"
-                  maxLength={10}
-                  placeholder="10-digit mobile"
-                  value={form.phone}
-                  onChange={(e) => setForm({ ...form, phone: e.target.value.replace(/[^0-9]/g, '').slice(0, 10) })}
-                  className="ref-input rounded-l-none"
-                />
-              </div>
-            </div>
-          </div>
-
-          <div>
-            <label className="mb-0.5 block text-sm font-semibold">What best describes their role?</label>
-            <p className="mb-1.5 text-xs opacity-65">This helps organize your Kalyani Embroidery team.</p>
-            <select
-              value={form.designation}
-              onChange={(e) => setForm({ ...form, designation: e.target.value })}
-              className="ref-input"
-            >
-              <option value="">Select…</option>
-              {DESIGNATION_OPTIONS.map((opt) => (
-                <option key={opt} value={opt}>{opt}</option>
-              ))}
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-0.5 block text-sm font-semibold">
-              Business Roles<span className="text-red-500">*</span>
-            </label>
-            <p className="mb-1.5 text-xs opacity-65">Set permissions and control what they can access in your business.</p>
-            <select
-              required
-              value={form.role}
-              onChange={(e) => setForm({ ...form, role: e.target.value })}
-              className="ref-input"
-            >
-              <option value="employee">Employee — Create/Edit Bills & Mark Work Complete</option>
-              <option value="admin">Admin — Full Access (Manage Users, Delete Bills, Work Reports)</option>
-            </select>
-          </div>
-
-          <div>
-            <label className="mb-1 block text-sm font-semibold">
-              Login Password<span className="text-red-500">*</span>
-            </label>
-            <div className="relative">
-              <input
-                type={showPassword ? 'text' : 'password'}
-                required
-                minLength={MIN_PASSWORD_LENGTH}
-                autoComplete="new-password"
-                placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`}
-                value={form.password}
-                onChange={(e) => setForm({ ...form, password: e.target.value })}
-                className="ref-input pr-11"
-                {...PRIVATE_FIELD}
-              />
-              <PasswordToggle shown={showPassword} onToggle={() => setShowPassword(!showPassword)} />
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between pt-3">
-            <button type="button" onClick={onClose} className="rounded-lg px-3 py-2 text-sm font-semibold text-violet-600 hover:bg-violet-50">
-              Cancel
-            </button>
-            <button type="submit" disabled={busy} className="rounded-xl bg-violet-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-violet-700 disabled:opacity-60">
-              {busy ? 'Adding…' : 'Add User'}
-            </button>
-          </div>
-        </form>
-      </div>
-    </div>
-  );
-}
-
-/* ---------------- Team / Users Section ---------------- */
-function TeamManagementView({ request, currentUserId, theme }) {
-  const isDark = theme === 'dark';
-  const [users, setUsers] = useState([]);
-  const [search, setSearch] = useState('');
-  const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
-  const [showAddModal, setShowAddModal] = useState(false);
-  const [confirmation, setConfirmation] = useState(null);
-  const [textPrompt, setTextPrompt] = useState(null);
-
-  const load = useCallback(async () => {
-    try {
-      setUsers(await request('/api/users'));
-      setError('');
-    } catch (err) {
-      if (err.status !== 401) setError(err.message);
-    }
-  }, [request]);
-
-  useEffect(() => { load(); }, [load]);
-
-  const filtered = users.filter((u) => {
-    const q = search.trim().toLowerCase();
-    if (!q) return true;
-    return [u.user_id, u.name, u.email, u.designation, u.role].some((v) => String(v || '').toLowerCase().includes(q));
+  await logWorkActivity({
+    billId: Number(bill.id),
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: 'payment_recorded',
+    actorId: 'customer',
+    actorName: bill.name,
+    targetWorkerId: '',
+    targetWorkerName: `₹${paidAmount} (Razorpay UPI · ${paymentId})${newPending === 0 ? ' — FULL PAID' : ''}`,
   });
 
-  const confirmAction = (title, message, action, acceptLabel, danger = false) => {
-    setConfirmation({ title, message, action, acceptLabel, danger });
-  };
+  await clearFailures(ipKey);
+  const updated = await dbGet('SELECT * FROM bills WHERE id = ?', [Number(bill.id)]);
+  res.json(toPublicTrackPayload(updated));
+}));
 
-  const resetPassword = (id) => {
-    setTextPrompt({
-      title: `Change password for ${id}`,
-      label: 'New password',
-      password: true,
-      onSubmit: (password) => {
-        setTextPrompt(null);
-        if (password.length < MIN_PASSWORD_LENGTH) return setError(`Password must be at least ${MIN_PASSWORD_LENGTH} characters`);
-        confirmAction('Update password?', `Password will be updated for "${id}" and they will be signed out.`, async () => {
-          setError(''); setNotice('');
-          try {
-            await request(`/api/users/${id}/password`, { method: 'PUT', body: { password } });
-            setNotice(`Password updated for "${id}".`);
-          } catch (err) { if (err.status !== 401) setError(err.message); }
-        }, 'Save Password');
-      },
-    });
-  };
-
-  const updateEmail = (id) => {
-    setTextPrompt({
-      title: `Update email for ${id}`,
-      label: 'Email address (for OTP)',
-      onSubmit: (input) => {
-        setTextPrompt(null);
-        const email = input.trim().toLowerCase();
-        if (!validateEmail(email)) return setError('Please enter a valid email address');
-        confirmAction('Save email?', `Email for "${id}" will be updated to ${email}.`, async () => {
-          setError(''); setNotice('');
-          try {
-            await request(`/api/users/${id}/email`, { method: 'PUT', body: { email } });
-            setNotice(`Email updated for "${id}".`);
-            load();
-          } catch (err) { if (err.status !== 401) setError(err.message); }
-        }, 'Save Email');
-      },
-    });
-  };
-
-  const toggleRole = (id, role) => {
-    confirmAction('Change user role?', `"${id}" will be changed to ${role.toUpperCase()} and signed out.`, async () => {
-      setError(''); setNotice('');
-      try {
-        await request(`/api/users/${id}`, { method: 'PUT', body: { role } });
-        setNotice(`Role updated for "${id}".`);
-        load();
-      } catch (err) { if (err.status !== 401) setError(err.message); }
-    }, 'Change Role');
-  };
-
-  const removeUser = (id) => {
-    confirmAction('Delete user?', `"${id}" will be permanently deleted.`, async () => {
-      setError(''); setNotice('');
-      try {
-        await request(`/api/users/${id}`, { method: 'DELETE' });
-        setNotice(`User "${id}" deleted.`);
-        load();
-      } catch (err) { if (err.status !== 401) setError(err.message); }
-    }, 'Delete User', true);
-  };
-
-  return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-xl font-bold">Team & Business Roles</h1>
-          <p className="text-xs opacity-65">Manage employees, admins, designations, and access permissions.</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setShowAddModal(true)}
-          className="inline-flex items-center gap-1.5 rounded-lg bg-[#e11d6b] px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-[#be185d]"
-        >
-          + Add New User
-        </button>
-      </div>
-
-      {error && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
-      {notice && <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-sm text-emerald-700">{notice}</div>}
-
-      <div className={`rounded-2xl border shadow-xs ${isDark ? 'border-gray-800 bg-[#181d2c]' : 'border-gray-200 bg-white'}`}>
-        <div className={`flex flex-wrap items-center justify-between gap-3 border-b px-5 py-3.5 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-          <span className="text-xs font-semibold opacity-65">{filtered.length} team member(s)</span>
-          <div className="relative w-full sm:w-64">
-            <input
-              type="text"
-              placeholder="Search team…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              className="ref-input py-1.5 text-xs"
-            />
-          </div>
-        </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-sm whitespace-nowrap">
-            <thead className={isDark ? 'bg-gray-900/60 text-gray-300' : 'bg-gray-50 text-gray-600'}>
-              <tr>
-                <th className="px-5 py-3 text-xs font-semibold">User</th>
-                <th className="px-5 py-3 text-xs font-semibold">Login ID</th>
-                <th className="px-5 py-3 text-xs font-semibold">Role / Designation</th>
-                <th className="px-5 py-3 text-xs font-semibold">Email & Phone</th>
-                <th className="px-5 py-3 text-xs font-semibold">Business Role</th>
-                <th className="px-5 py-3 text-xs font-semibold">Actions</th>
-              </tr>
-            </thead>
-            <tbody className={`divide-y ${isDark ? 'divide-gray-800' : 'divide-gray-100'}`}>
-              {filtered.map((u) => (
-                <tr key={u.user_id} className={isDark ? 'hover:bg-white/5' : 'hover:bg-gray-50/70'}>
-                  <td className="px-5 py-3.5">
-                    <div className="flex items-center gap-2.5">
-                      <div className="flex h-8 w-8 items-center justify-center rounded-full bg-violet-100 text-xs font-bold text-violet-700">
-                        {(u.name || u.user_id).slice(0, 1).toUpperCase()}
-                      </div>
-                      <span className="font-semibold">{u.name}</span>
-                    </div>
-                  </td>
-                  <td className="px-5 py-3.5 font-mono text-xs">{u.user_id}</td>
-                  <td className="px-5 py-3.5 text-xs opacity-80">{u.designation || '—'}</td>
-                  <td className="px-5 py-3.5 text-xs">
-                    <div>{u.email || <span className="text-red-500">Email not set</span>}</div>
-                    {u.phone && <div className="font-mono opacity-65">+91 {u.phone}</div>}
-                  </td>
-                  <td className="px-5 py-3.5">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${u.role === 'admin' ? 'bg-violet-100 text-violet-700' : 'bg-sky-100 text-sky-700'}`}>
-                      {u.role === 'admin' ? 'Admin' : 'Employee'}
-                    </span>
-                  </td>
-                  <td className="px-5 py-3.5">
-                    <div className="flex flex-wrap gap-1.5">
-                      <button type="button" onClick={() => resetPassword(u.user_id)} className="rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-1 text-xs font-semibold text-amber-800 hover:bg-amber-100">Reset Pass</button>
-                      <button type="button" onClick={() => updateEmail(u.user_id)} className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-xs font-semibold text-teal-800 hover:bg-teal-100">Email</button>
-                      <button type="button" onClick={() => toggleRole(u.user_id, u.role === 'admin' ? 'employee' : 'admin')} disabled={u.user_id === currentUserId} className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100 disabled:opacity-40">
-                        Make {u.role === 'admin' ? 'Employee' : 'Admin'}
-                      </button>
-                      <button type="button" onClick={() => removeUser(u.user_id)} disabled={u.user_id === currentUserId} className="rounded-lg border border-red-300 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100 disabled:opacity-40">Delete</button>
-                    </div>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {showAddModal && (
-        <AddNewUserModal
-          theme={theme}
-          request={request}
-          onClose={() => setShowAddModal(false)}
-          onCreated={(created) => {
-            setShowAddModal(false);
-            setNotice(`User "${created.name}" created! Login ID: "${created.user_id}".`);
-            load();
-          }}
-        />
-      )}
-      {confirmation && (
-        <ActionConfirmDialog
-          theme={theme}
-          title={confirmation.title}
-          message={confirmation.message}
-          acceptLabel={confirmation.acceptLabel}
-          danger={confirmation.danger}
-          onCancel={() => setConfirmation(null)}
-          onAccept={() => { const fn = confirmation.action; setConfirmation(null); fn(); }}
-        />
-      )}
-      {textPrompt && (
-        <TextEntryDialog
-          theme={theme}
-          title={textPrompt.title}
-          label={textPrompt.label}
-          password={textPrompt.password}
-          onCancel={() => setTextPrompt(null)}
-          onSubmit={textPrompt.onSubmit}
-        />
-      )}
-    </div>
-  );
-}
-
-/* ---------------- Refrens-style 2-Column Settings View ---------------- */
-function SettingsView({
-  user,
-  isAdmin,
-  theme,
-  toggleTheme,
-  avatarUrl,
-  onUploadAvatar,
-  onRemoveAvatar,
-  request,
-  onProfileUpdated,
-  onTokenRefreshed,
-  onLogoutAll,
-  workActivity,
-  describeWorkActivity,
-  onGoTeam,
-}) {
-  const isDark = theme === 'dark';
-  const [tab, setTab] = useState('personal');
-  const [name, setName] = useState(user.name || '');
-  const [email, setEmail] = useState('');
-  const [origEmail, setOrigEmail] = useState('');
-  const [phone, setPhone] = useState('');
-  const [designation, setDesignation] = useState('');
-  const [emailConfirmPassword, setEmailConfirmPassword] = useState('');
-  const [savingProfile, setSavingProfile] = useState(false);
-  const [profileMsg, setProfileMsg] = useState({ err: '', ok: '' });
-
-  const [showChangePwModal, setShowChangePwModal] = useState(false);
-  const [pwForm, setPwForm] = useState({ currentPassword: '', newPassword: '', confirmPassword: '' });
-  const [showPwText, setShowPwText] = useState(false);
-  const [pwBusy, setPwBusy] = useState(false);
-  const [pwMsg, setPwMsg] = useState({ err: '', ok: '' });
-  const [copiedTrackLink, setCopiedTrackLink] = useState(false);
-  const [confirmLogoutAll, setConfirmLogoutAll] = useState(false);
-  const fileInputRef = useRef(null);
-
-  useEffect(() => {
-    let active = true;
-    request('/api/me')
-      .then((me) => {
-        if (!active) return;
-        setName(me.name || '');
-        setEmail(me.email || '');
-        setOrigEmail(me.email || '');
-        setPhone(me.phone || '');
-        setDesignation(me.designation || '');
-      })
-      .catch(() => {});
-    return () => { active = false; };
-  }, [request]);
-
-  const emailChanged = email.trim().toLowerCase() !== (origEmail || '').trim().toLowerCase();
-
-  const handleSaveProfile = async (e) => {
-    e.preventDefault();
-    setProfileMsg({ err: '', ok: '' });
-    if (!validateName(name)) return setProfileMsg({ err: 'Name must contain only letters and spaces', ok: '' });
-    if (email && !validateEmail(email)) return setProfileMsg({ err: 'Enter a valid email address', ok: '' });
-    if (phone && !validatePhone(phone)) return setProfileMsg({ err: 'Phone must be 10 digits', ok: '' });
-    if (emailChanged && !emailConfirmPassword) {
-      return setProfileMsg({ err: 'Enter your current password to change email.', ok: '' });
-    }
-
-    setSavingProfile(true);
-    try {
-      const updated = await request('/api/me/profile', {
-        method: 'PUT',
-        body: {
-          name: name.trim(),
-          email: email.trim().toLowerCase(),
-          phone,
-          designation,
-          ...(emailChanged ? { currentPassword: emailConfirmPassword } : {}),
-        },
-      });
-      setOrigEmail(updated.email || '');
-      setEmailConfirmPassword('');
-      onProfileUpdated(updated);
-      setProfileMsg({ err: '', ok: 'Profile changes saved successfully.' });
-    } catch (err) {
-      if (err.status !== 401) setProfileMsg({ err: err.message, ok: '' });
-    } finally {
-      setSavingProfile(false);
-    }
-  };
-
-  const handleChangePassword = async (e) => {
-    e.preventDefault();
-    setPwMsg({ err: '', ok: '' });
-    if (pwForm.newPassword.length < MIN_PASSWORD_LENGTH) {
-      return setPwMsg({ err: `Password must be at least ${MIN_PASSWORD_LENGTH} characters`, ok: '' });
-    }
-    if (pwForm.newPassword !== pwForm.confirmPassword) {
-      return setPwMsg({ err: 'New passwords do not match', ok: '' });
-    }
-    setPwBusy(true);
-    try {
-      const res = await request('/api/me/password', {
-        method: 'PUT',
-        body: { currentPassword: pwForm.currentPassword, newPassword: pwForm.newPassword },
-      });
-      setPwForm({ currentPassword: '', newPassword: '', confirmPassword: '' });
-      setPwMsg({ err: '', ok: res.message || 'Password changed successfully.' });
-      setTimeout(() => setShowChangePwModal(false), 1200);
-    } catch (err) {
-      if (err.status !== 401) setPwMsg({ err: err.message, ok: '' });
-    } finally {
-      setPwBusy(false);
-    }
-  };
-
-  const trackPortalUrl = window.location.protocol === 'file:' ? 'http://localhost:8000/track' : `${window.location.origin}/track`;
-
-  const navItems = [
-    { id: 'personal', label: 'Personal Information' },
-    { id: 'notifications', label: 'Notification & Alerts' },
-    { id: 'security', label: 'Password & Security' },
-    { id: 'config', label: 'Configurations' },
-    { id: 'shortcuts', label: 'Keyboard Shortcuts' },
-  ];
-
-  const cardBg = isDark ? 'border-gray-800 bg-[#181d2c]' : 'border-gray-200 bg-white';
-
-  return (
-    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      {/* Left Settings Menu (Refrens layout) */}
-      <div className={`flex flex-col justify-between rounded-2xl border p-3 shadow-xs lg:col-span-3 lg:min-h-[460px] ${cardBg}`}>
-        <div className="space-y-1">
-          {navItems.map((item) => {
-            const active = tab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={`w-full rounded-lg px-3.5 py-2.5 text-left text-sm font-medium transition ${
-                  active
-                    ? isDark ? 'bg-violet-500/20 text-violet-300 font-semibold' : 'bg-violet-50 text-violet-700 font-semibold'
-                    : isDark ? 'text-gray-300 hover:bg-white/5' : 'text-gray-700 hover:bg-gray-50'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
-        </div>
-
-        {isAdmin && (
-          <div className={`mt-6 border-t pt-3 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-            <button
-              type="button"
-              onClick={onGoTeam}
-              className={`flex w-full items-center justify-between rounded-xl px-3 py-2.5 text-sm font-semibold ${isDark ? 'hover:bg-white/5' : 'hover:bg-gray-50'}`}
-            >
-              <span className="flex items-center gap-2.5">
-                <span className="flex h-7 w-7 items-center justify-center rounded-md bg-gray-900 text-xs font-bold text-white">K</span>
-                <span>Business Settings</span>
-              </span>
-              <span className="opacity-60">›</span>
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Right Settings Content */}
-      <div className={`rounded-2xl border p-6 shadow-xs lg:col-span-9 ${cardBg}`}>
-        {tab === 'personal' && (
-          <div>
-            <div className="mb-3 flex flex-wrap items-center gap-4">
-              <div className="relative">
-                <div className="flex h-20 w-20 items-center justify-center overflow-hidden rounded-full border-2 border-violet-200 bg-violet-100 text-2xl font-bold text-violet-700">
-                  {avatarUrl ? (
-                    <img src={avatarUrl} alt="Avatar" className="h-full w-full object-cover" />
-                  ) : (
-                    (name || user.user_id).slice(0, 1).toUpperCase()
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => fileInputRef.current?.click()}
-                  title="Change profile photo"
-                  className="absolute bottom-0 right-0 flex h-7 w-7 items-center justify-center rounded-full border border-gray-200 bg-white text-gray-700 shadow hover:bg-gray-50"
-                >
-                  <IconCamera />
-                </button>
-                <input type="file" ref={fileInputRef} onChange={onUploadAvatar} accept="image/*" className="hidden" />
-              </div>
-              <div>
-                <h2 className="text-lg font-bold">{name || user.user_id}</h2>
-                <p className="text-xs font-semibold text-violet-600">{isAdmin ? 'Admin' : 'Employee'} {designation ? `• ${designation}` : ''}</p>
-                <p className="text-xs opacity-60">Kalyani Embroidery • ID: {user.user_id}</p>
-                {avatarUrl && (
-                  <button type="button" onClick={onRemoveAvatar} className="mt-1 text-xs font-semibold text-red-500 hover:underline">
-                    Remove photo
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {profileMsg.err && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{profileMsg.err}</div>}
-            {profileMsg.ok && <div className="mb-4 rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2.5 text-sm text-emerald-700">{profileMsg.ok}</div>}
-
-            <form onSubmit={handleSaveProfile} className="space-y-4">
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold opacity-80">Name</label>
-                  <input type="text" required value={name} onChange={(e) => setName(e.target.value.replace(/[^a-zA-Z\s]/g, ''))} className="ref-input" />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold opacity-80">Email (for Forgot Password OTP)</label>
-                  <input type="email" value={email} placeholder="example@gmail.com" onChange={(e) => setEmail(e.target.value)} className="ref-input" />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold opacity-80">Designation / Role</label>
-                  <select value={designation} onChange={(e) => setDesignation(e.target.value)} className="ref-input">
-                    <option value="">Select…</option>
-                    {DESIGNATION_OPTIONS.map((opt) => (
-                      <option key={opt} value={opt}>{opt}</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold opacity-80">Phone</label>
-                  <div className="flex">
-                    <span className={`inline-flex items-center rounded-l-lg border border-r-0 px-3 text-xs font-semibold ${isDark ? 'border-gray-700 bg-gray-800 text-gray-300' : 'border-gray-300 bg-gray-50 text-gray-600'}`}>🇮🇳 +91</span>
-                    <input type="text" maxLength={10} value={phone} placeholder="10-digit mobile" onChange={(e) => setPhone(e.target.value.replace(/[^0-9]/g, '').slice(0, 10))} className="ref-input rounded-l-none" />
-                  </div>
-                </div>
-              </div>
-
-              {emailChanged && (
-                <div className="rounded-xl border border-amber-200 bg-amber-50/70 p-3.5">
-                  <label className="mb-1 block text-xs font-semibold text-amber-900">Current Password (required to confirm email change)</label>
-                  <input
-                    type="password"
-                    required
-                    value={emailConfirmPassword}
-                    onChange={(e) => setEmailConfirmPassword(e.target.value)}
-                    placeholder="Enter current password"
-                    className="ref-input"
-                    {...PRIVATE_FIELD}
-                  />
-                </div>
-              )}
-
-              <div className="flex justify-end pt-2">
-                <button type="submit" disabled={savingProfile} className="rounded-xl bg-violet-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-violet-700 disabled:opacity-50">
-                  {savingProfile ? 'Saving…' : 'Save Changes'}
-                </button>
-              </div>
-            </form>
-          </div>
-        )}
-
-        {tab === 'security' && (
-          <div>
-            <h2 className="mb-4 text-lg font-bold">Password & Security</h2>
-            <div className="space-y-4">
-              <div className={`flex flex-wrap items-center justify-between gap-4 border-b pb-4 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-                <div>
-                  <h3 className="text-sm font-bold">Change Password</h3>
-                  <p className="mt-0.5 text-xs opacity-65">Update your password frequently to stay secure</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => { setPwMsg({ err: '', ok: '' }); setShowChangePwModal(true); }}
-                  className={`rounded-lg border px-4 py-2 text-xs font-semibold transition ${isDark ? 'border-gray-700 hover:bg-white/5' : 'border-gray-300 hover:bg-gray-50'}`}
-                >
-                  Change Password
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h3 className="text-sm font-bold">Logout from all devices</h3>
-                  <p className="mt-0.5 text-xs opacity-65">This will log you out from all the devices you are logged in with</p>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setConfirmLogoutAll(true)}
-                  className="rounded-lg border border-red-300 px-4 py-2 text-xs font-semibold text-red-600 hover:bg-red-50"
-                >
-                  Logout
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'notifications' && (
-          <div>
-            <h2 className="mb-4 text-lg font-bold">Notification & Alerts</h2>
-            <p className="text-xs opacity-65 mb-4">Email notifications and automated customer WhatsApp updates.</p>
-            <div className="rounded-xl border border-gray-200 bg-gray-50 p-5 text-center">
-              <p className="text-sm font-medium">All notifications are fully active.</p>
-            </div>
-          </div>
-        )}
-
-        {tab === 'config' && (
-          <div>
-            <h2 className="mb-4 text-lg font-bold">Configurations</h2>
-            <div className="space-y-4">
-              <div>
-                <h3 className="text-sm font-semibold">Customer Tracking Portal</h3>
-                <p className="mt-1 text-xs opacity-65">Share this link with customers so they can view bill status and pay online via Razorpay UPI.</p>
-                <div className="mt-2.5 flex items-center gap-2">
-                  <input type="text" readOnly value={trackPortalUrl} className="ref-input font-mono text-xs" />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      navigator.clipboard.writeText(trackPortalUrl);
-                      setCopiedTrackLink(true);
-                      setTimeout(() => setCopiedTrackLink(false), 2000);
-                    }}
-                    className="rounded-xl bg-violet-600 px-4 py-2.5 text-xs font-semibold text-white shadow-xs hover:bg-violet-700 whitespace-nowrap"
-                  >
-                    {copiedTrackLink ? '✓ Copied!' : 'Copy Portal Link'}
-                  </button>
-                </div>
-              </div>
-              <div className="pt-2">
-                <h3 className="text-sm font-semibold">Theme Mode</h3>
-                <p className="mt-1 text-xs opacity-65">Switch between light and dark appearance.</p>
-                <button
-                  type="button"
-                  onClick={toggleTheme}
-                  className="mt-2.5 inline-flex items-center gap-2 rounded-xl border px-4 py-2.5 text-xs font-semibold shadow-xs hover:bg-gray-50"
-                >
-                  {isDark ? <IconSun /> : <IconMoon />}
-                  <span>{isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}</span>
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {tab === 'shortcuts' && (
-          <div>
-            <h2 className="mb-4 text-lg font-bold">Keyboard Shortcuts</h2>
-            <div className="space-y-2">
-              {[
-                { key: 'Ctrl + N', desc: 'Create New Bill' },
-                { key: 'Ctrl + F', desc: 'Search Bills & Customers' },
-                { key: 'Esc', desc: 'Close Modals & Dialogs' },
-              ].map((s) => (
-                <div key={s.key} className="flex items-center justify-between rounded-xl border border-gray-200 bg-white p-3 text-xs">
-                  <span className="font-semibold text-gray-700">{s.desc}</span>
-                  <span className="rounded-md border bg-gray-50 px-2 py-1 font-mono font-bold text-gray-900">{s.key}</span>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Change Password Modal */}
-      {showChangePwModal && (
-        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setShowChangePwModal(false)}>
-          <div onClick={(e) => e.stopPropagation()} className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
-            <h3 className="text-lg font-bold">Change Password</h3>
-            <p className="mt-1 text-xs opacity-65">Changing your password will sign out all other devices.</p>
-            {pwMsg.err && <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{pwMsg.err}</div>}
-            {pwMsg.ok && <div className="mt-3 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700">{pwMsg.ok}</div>}
-            <form onSubmit={handleChangePassword} className="mt-4 space-y-3">
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Current Password*</label>
-                <div className="relative">
-                  <input type={showPwText ? 'text' : 'password'} required value={pwForm.currentPassword} onChange={(e) => setPwForm({ ...pwForm, currentPassword: e.target.value })} className="ref-input pr-11" {...PRIVATE_FIELD} />
-                  <PasswordToggle shown={showPwText} onToggle={() => setShowPwText(!showPwText)} />
-                </div>
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold">New Password*</label>
-                <input type={showPwText ? 'text' : 'password'} required minLength={MIN_PASSWORD_LENGTH} value={pwForm.newPassword} onChange={(e) => setPwForm({ ...pwForm, newPassword: e.target.value })} placeholder={`Minimum ${MIN_PASSWORD_LENGTH} characters`} className="ref-input" {...PRIVATE_FIELD} />
-              </div>
-              <div>
-                <label className="mb-1 block text-xs font-semibold">Confirm New Password*</label>
-                <input type={showPwText ? 'text' : 'password'} required minLength={MIN_PASSWORD_LENGTH} value={pwForm.confirmPassword} onChange={(e) => setPwForm({ ...pwForm, confirmPassword: e.target.value })} className="ref-input" {...PRIVATE_FIELD} />
-              </div>
-              <div className="flex justify-end gap-2 pt-3">
-                <button type="button" onClick={() => setShowChangePwModal(false)} className="rounded-lg px-4 py-2 text-xs font-semibold text-violet-600 hover:bg-violet-50">Cancel</button>
-                <button type="submit" disabled={pwBusy} className="rounded-xl bg-violet-600 px-5 py-2 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-60">
-                  {pwBusy ? 'Updating…' : 'Update Password'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {confirmLogoutAll && (
-        <ActionConfirmDialog
-          theme={theme}
-          title="Logout from all devices?"
-          message="You will be signed out on this browser and every other device immediately."
-          acceptLabel="Logout All"
-          danger={true}
-          onCancel={() => setConfirmLogoutAll(false)}
-          onAccept={() => { setConfirmLogoutAll(false); onLogoutAll(); }}
-        />
-      )}
-    </div>
-  );
-}
-
-/* ---------------- Main Billing Dashboard (Refrens SaaS Layout) ---------------- */
-function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onOpenTrack }) {
-  const { user } = session;
-  const isAdmin = user.role === 'admin' || user.role === 'owner';
-  const isOwner = user.role === 'owner';
-
-  const [activeNav, setActiveNav] = useState('bills'); // 'bills' | 'team' | 'stats' | 'settings'
-  const [billTab, setBillTab] = useState('all'); // 'all' | 'received' | 'in_progress' | 'completed' | 'due'
-  const [showFilters, setShowFilters] = useState(false);
-  const [filterItem, setFilterItem] = useState('');
-  const [filterWorker, setFilterWorker] = useState('');
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
-  const [bills, setBills] = useState([]);
-  const [billsTotal, setBillsTotal] = useState(0);
-  const [billsLoading, setBillsLoading] = useState(true);
-  const [loadingMoreBills, setLoadingMoreBills] = useState(false);
-  const [summary, setSummary] = useState(null);
-  const [alertBills, setAlertBills] = useState([]);
-  const [error, setError] = useState('');
-  const [searchInput, setSearch] = useState('');    // what the user is typing
-  const [searchTerm, setSearchTerm] = useState(''); // debounced copy used for queries
-  const mutationsInFlight = useRef(0);
-  const lastMutationAt = useRef(0);
-  const billsCountRef = useRef(0);
-  const paymentKeyRef = useRef(null);
-  const billCreateKeyRef = useRef(null);
-  // #2 Debounce: the list only re-queries 300ms after the user stops typing.
-  useEffect(() => {
-    const t = setTimeout(() => setSearchTerm(searchInput.trim()), 300);
-    return () => clearTimeout(t);
-  }, [searchInput]);
-  const [theme, setTheme] = useState(() => localStorage.getItem(THEME_KEY) || 'light');
-  const [todayDate, setTodayDate] = useState(() => getLocalDateKey());
-
-  const [showBillModal, setShowBillModal] = useState(false);
-  const [editingId, setEditingId] = useState(null);
-  const [avatarUrl, setAvatarUrl] = useState(() => localStorage.getItem(PROFILE_AVATAR_KEY + user.user_id) || '');
-
-  const searchInputRef = useRef(null);
-  const itemPickerRef = useRef(null);
-  const measurementPickerRef = useRef(null);
-
-  const parseItemSummary = (summary) => {
-    const current = Object.fromEntries(ITEM_OPTIONS.map((item) => [item, 0]));
-    if (!summary) return current;
-    summary.split(',').forEach((chunk) => {
-      const m = chunk.trim().match(/^(\d+)\s+(.+)$/i);
-      if (!m) return;
-      const normalized = ITEM_OPTIONS.find((opt) => opt.toLowerCase() === m[2].trim().toLowerCase());
-      if (normalized) current[normalized] = Number(m[1]);
-    });
-    return current;
-  };
-
-  const buildItemSummary = (quantities) =>
-    ITEM_OPTIONS.filter((opt) => Number(quantities[opt] || 0) > 0).map((opt) => `${quantities[opt]} ${opt}`).join(', ');
-
-  const [itemQuantities, setItemQuantities] = useState(() => Object.fromEntries(ITEM_OPTIONS.map((item) => [item, 0])));
-  const [selectedItemOptions, setSelectedItemOptions] = useState([]);
-  const [showItemOptions, setShowItemOptions] = useState(false);
-  const [showMeasurementOptions, setShowMeasurementOptions] = useState(false);
-
-  const [formData, setFormData] = useState({
-    name: '', phone: '', billNo: '', item: '', deliveryDate: '',
-    measurements: Object.fromEntries(MEASUREMENT_FIELDS.map((field) => [field, ''])),
-    amount: '', down: '',
+// --- Auth (Supports BOTH Username / User ID and Email) ---
+async function finishLogin(req, res, user) {
+  const token = await createSession(user);
+  setSessionCookie(req, res, token);
+  return res.json({
+    user_id: user.user_id,
+    role: user.role,
+    name: user.name,
+    email: user.email || '',
+    phone: user.phone || '',
+    designation: user.designation || '',
   });
-  const [formError, setFormError] = useState('');
-
-  const [deliveryAlertError, setDeliveryAlertError] = useState('');
-  const [acceptingDeliveryAlert, setAcceptingDeliveryAlert] = useState(false);
-  const [dismissedDeliveryAlertIds, setDismissedDeliveryAlertIds] = useState(() => new Set());
-  const [showReminderReschedule, setShowReminderReschedule] = useState(false);
-  const [deliveryReminderDate, setDeliveryReminderDate] = useState('');
-
-  const [measurementBill, setMeasurementBill] = useState(null);
-  const [readyWhatsAppBill, setReadyWhatsAppBill] = useState(null);
-  const [sendingReadyWhatsApp, setSendingReadyWhatsApp] = useState(false);
-  const [paymentBill, setPaymentBill] = useState(null);
-  const [payAmountInput, setPayAmountInput] = useState('');
-  const [payMethodInput, setPayMethodInput] = useState('UPI');
-  const [recordingPayment, setRecordingPayment] = useState(false);
-  const [staffRazorpayBusy, setStaffRazorpayBusy] = useState(false);
-  const [paymentError, setPaymentError] = useState('');
-  const [paymentDoneAlert, setPaymentDoneAlert] = useState(null);
-
-  const [employeeUsers, setEmployeeUsers] = useState([]);
-  const [workTrackingError, setWorkTrackingError] = useState('');
-  const [workTrackingNotice, setWorkTrackingNotice] = useState('');
-  const [savingWorkTracking, setSavingWorkTracking] = useState(false);
-  const [workEditMode, setWorkEditMode] = useState(false);
-  const [workEditEmployee, setWorkEditEmployee] = useState('');
-  const [workStartEmployee, setWorkStartEmployee] = useState('');
-
-  const [pendingWorkRequests, setPendingWorkRequests] = useState([]);
-  const [workActivity, setWorkActivity] = useState([]);
-  const [workActivityError, setWorkActivityError] = useState('');
-  const [incomingWorkActivity, setIncomingWorkActivity] = useState(null);
-  const knownWorkActivityIds = useRef(null);
-  const [pendingConfirmation, setPendingConfirmation] = useState(null);
-  const [showWorkNotifications, setShowWorkNotifications] = useState(false);
-  const [workActivityLastSeen, setWorkActivityLastSeen] = useState(() =>
-    localStorage.getItem(`bbs_work_activity_seen_${user.user_id}`) || new Date().toISOString()
-  );
-
-  const [workStats, setWorkStats] = useState([]);
-  const [workStatsError, setWorkStatsError] = useState('');
-  const [loadingWorkStats, setLoadingWorkStats] = useState(false);
-
-  const requestConfirmation = (title, message, action, acceptLabel, danger = false) => {
-    setPendingConfirmation({ title, message, action, acceptLabel, danger });
-  };
-
-  const request = useCallback(async (path, options = {}) => {
-    try { return await api(path, options); }
-    catch (err) { if (err.status === 401) onLogout(); throw err; }
-  }, [onLogout]);
-
-  const toggleTheme = () => {
-    const next = theme === 'light' ? 'dark' : 'light';
-    setTheme(next);
-    localStorage.setItem(THEME_KEY, next);
-  };
-
-  // Keyboard shortcuts: Ctrl+K (search), Alt+N (new bill), Esc (close modals)
-  useEffect(() => {
-    const onKeyDown = (e) => {
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault();
-        setActiveNav('bills');
-        setTimeout(() => searchInputRef.current?.focus(), 40);
-      } else if (e.altKey && e.key.toLowerCase() === 'n') {
-        e.preventDefault();
-        setActiveNav('bills');
-        setEditingId(null);
-        setShowBillModal(true);
-      } else if (e.key === 'Escape') {
-        setShowWorkNotifications(false);
-        setShowItemOptions(false);
-        setShowMeasurementOptions(false);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
-
-  useEffect(() => {
-    const t = setInterval(() => {
-      const next = getLocalDateKey();
-      setTodayDate((prev) => (prev === next ? prev : next));
-    }, 60000);
-    return () => clearInterval(t);
-  }, []);
-
-  // Load workers once for filters & assignment
-  useEffect(() => {
-    request('/api/workers').then(setEmployeeUsers).catch(() => {});
-  }, [request]);
-
-  useEffect(() => {
-    if (!measurementBill) return;
-    setWorkEditMode(false);
-    setWorkEditEmployee(measurementBill.work_completed_by || '');
-    setWorkStartEmployee(measurementBill.assigned_to || '');
-    setWorkTrackingError('');
-    setWorkTrackingNotice('');
-    request('/api/workers').then(setEmployeeUsers).catch(() => {});
-  }, [measurementBill?.id, request]);
-
-  // ---- Bills: server-side search, filters and paging (#5) ----
-  billsCountRef.current = bills.length;
-  const billFilterParams = new URLSearchParams();
-  if (searchTerm) billFilterParams.set('q', searchTerm);
-  if (billTab !== 'all') billFilterParams.set('stage', billTab);
-  if (filterItem) billFilterParams.set('item', filterItem);
-  if (filterWorker) billFilterParams.set('worker', filterWorker);
-  const billFilterQs = billFilterParams.toString();
-
-  // Mutations mark the list as "changing" so polling does not overwrite optimistic rows.
-  const beginMutation = () => { mutationsInFlight.current += 1; lastMutationAt.current = Date.now(); };
-  const endMutation = () => {
-    mutationsInFlight.current = Math.max(0, mutationsInFlight.current - 1);
-    lastMutationAt.current = Date.now();
-  };
-
-  const fetchBillPage = useCallback(
-    (offset, limit) =>
-      request(`/api/bills?${billFilterQs ? `${billFilterQs}&` : ''}limit=${limit}&offset=${offset}`, { wantHeaders: true }),
-    [request, billFilterQs]
-  );
-
-  // First page for the current filters. While polling, refresh as many rows as are already on screen.
-  const loadBills = useCallback(async ({ polling = false } = {}) => {
-    if (polling && mutationsInFlight.current > 0) return;
-    const startedAt = Date.now();
-    const limit = polling ? Math.min(MAX_PAGE, Math.max(DEFAULT_PAGE, billsCountRef.current)) : DEFAULT_PAGE;
-    try {
-      const { data, headers } = await fetchBillPage(0, limit);
-      if (lastMutationAt.current > startedAt) return; // a change happened while this was in flight
-      setBills(data);
-      setBillsTotal(Number(headers.get('X-Total-Count')) || 0);
-      setError('');
-    } catch (err) {
-      if (err.status !== 401) setError(err.message);
-    } finally {
-      setBillsLoading(false);
-    }
-  }, [fetchBillPage]);
-
-  const loadSummary = useCallback(async () => {
-    try { setSummary(await request(`/api/bills/summary?${billFilterQs}`)); }
-    catch (err) { if (err.status !== 401) setError(err.message); }
-  }, [request, billFilterQs]);
-
-  const loadAlerts = useCallback(async () => {
-    try { setAlertBills(await request(`/api/bills/delivery-alerts?today=${todayDate}`)); }
-    catch (err) { if (err.status !== 401) setDeliveryAlertError(err.message); }
-  }, [request, todayDate]);
-
-  const loadMoreBills = async () => {
-    if (loadingMoreBills || bills.length >= billsTotal) return;
-    setLoadingMoreBills(true);
-    try {
-      const { data } = await fetchBillPage(bills.length, DEFAULT_PAGE);
-      setBills((prev) => {
-        const seen = new Set(prev.map((b) => b.id));
-        return [...prev, ...data.filter((b) => !seen.has(b.id))];
-      });
-    } catch (err) {
-      if (err.status !== 401) setError(err.message);
-    } finally {
-      setLoadingMoreBills(false);
-    }
-  };
-
-  const loadWorkActivity = useCallback(async () => {
-    try {
-      const activities = await request('/api/work-activity');
-      if (knownWorkActivityIds.current) {
-        const fresh = activities.find((a) => !knownWorkActivityIds.current.has(a.id));
-        if (fresh) setIncomingWorkActivity(fresh);
-      }
-      knownWorkActivityIds.current = new Set(activities.map((a) => a.id));
-      setWorkActivity(activities);
-      setWorkActivityError('');
-    } catch (err) {
-      if (err.status !== 401) setWorkActivityError(err.message);
-    }
-  }, [request]);
-
-  const loadWorkChangeRequests = useCallback(async () => {
-    try { setPendingWorkRequests(await request('/api/work-change-requests')); }
-    catch (err) { if (err.status !== 401) setWorkTrackingError(err.message); }
-  }, [request]);
-
-  const loadWorkStats = useCallback(async () => {
-    if (!isAdmin) return;
-    setLoadingWorkStats(true); setWorkStatsError('');
-    try { setWorkStats(await request('/api/work-stats')); }
-    catch (err) { if (err.status !== 401) setWorkStatsError(err.message); }
-    finally { setLoadingWorkStats(false); }
-  }, [isAdmin, request]);
-
-  useEffect(() => {
-    if (activeNav === 'stats') loadWorkStats();
-  }, [activeNav, loadWorkStats]);
-
-  // Any search or filter change starts again from page one.
-  useEffect(() => {
-    setBillsLoading(true);
-    loadBills();
-    loadSummary();
-  }, [loadBills, loadSummary]);
-
-  useEffect(() => { loadAlerts(); }, [loadAlerts]);
-
-  // Visibility-aware polling: refreshes the rows on screen, the totals and the alerts.
-  useEffect(() => {
-    const tick = () => {
-      if (document.hidden) return;
-      loadBills({ polling: true });
-      loadSummary();
-      loadAlerts();
-    };
-    const t = setInterval(tick, 6000);
-    const onVis = () => { if (!document.hidden) tick(); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
-  }, [loadBills, loadSummary, loadAlerts]);
-
-  useEffect(() => {
-    loadWorkActivity();
-    const t = setInterval(() => { if (!document.hidden) loadWorkActivity(); }, 45000);
-    const onVis = () => { if (!document.hidden) loadWorkActivity(); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
-  }, [loadWorkActivity]);
-
-  useEffect(() => {
-    loadWorkChangeRequests();
-    const t = setInterval(() => { if (!document.hidden) loadWorkChangeRequests(); }, 30000);
-    const onVis = () => { if (!document.hidden) loadWorkChangeRequests(); };
-    document.addEventListener('visibilitychange', onVis);
-    return () => { clearInterval(t); document.removeEventListener('visibilitychange', onVis); };
-  }, [loadWorkChangeRequests]);
-
-  useEffect(() => {
-    if (!incomingWorkActivity) return;
-    const t = setTimeout(() => setIncomingWorkActivity(null), 6500);
-    return () => clearTimeout(t);
-  }, [incomingWorkActivity]);
-
-  useEffect(() => {
-    if (!paymentDoneAlert) return;
-    const t = setTimeout(() => setPaymentDoneAlert(null), 7000);
-    return () => clearTimeout(t);
-  }, [paymentDoneAlert]);
-
-  const resetForm = () => {
-    setEditingId(null);
-    setItemQuantities(Object.fromEntries(ITEM_OPTIONS.map((item) => [item, 0])));
-    setSelectedItemOptions([]);
-    setShowItemOptions(false);
-    setShowMeasurementOptions(false);
-    const loadedMax = bills.reduce((highest, bill) => {
-      const bn = String(bill.billNo).trim();
-      return /^\d+$/.test(bn) ? Math.max(highest, Number(bn)) : highest;
-    }, 0);
-    const nextBillNumber = Math.max(summary?.max_bill_no ?? 0, loadedMax) + 1;
-    setFormData({
-      name: '', phone: '', billNo: String(nextBillNumber).padStart(4, '0'), item: '', deliveryDate: '',
-      measurements: Object.fromEntries(MEASUREMENT_FIELDS.map((field) => [field, ''])),
-      amount: '', down: '',
-    });
-    setFormError('');
-  };
-
-  const handleEdit = (bill) => {
-    setEditingId(bill.id);
-    const phoneWithoutCode = bill.phone.replace(/^91/, '');
-    const quantities = parseItemSummary(bill.item || '');
-    setItemQuantities(quantities);
-    setSelectedItemOptions(ITEM_OPTIONS.filter((item) => quantities[item] > 0));
-    setShowItemOptions(false);
-    setShowMeasurementOptions(false);
-    setFormData({
-      name: bill.name, phone: phoneWithoutCode, billNo: bill.billNo || '',
-      item: bill.item || '', deliveryDate: bill.delivery_date ? formatDateDDMMYY(bill.delivery_date) : '',
-      measurements: {
-        ...Object.fromEntries(MEASUREMENT_FIELDS.map((f) => [f, bill.measurements?.[f] || ''])),
-        ...(bill.measurements || {}),
-      },
-      amount: String(bill.amount ?? ''), down: String(bill.down ?? ''),
-    });
-    setFormError('');
-    setShowBillModal(true);
-  };
-
-  const handleSaveBill = (e) => {
-    e.preventDefault();
-    setFormError('');
-    if (!validateName(formData.name)) return setFormError('Name must contain only letters and spaces');
-    if (!validatePhone(formData.phone)) return setFormError('Phone must be 10 digits (India only)');
-    const billNo = isOwner ? formData.billNo.trim() : '';
-    const deliveryDate = parseDeliveryDateInput(formData.deliveryDate);
-    if (!deliveryDate) return setFormError('Enter a valid delivery date in DD-MM-YY format.');
-
-    const payload = {
-      ...formData,
-      billNo,
-      deliveryDate,
-      amount: parseFloat(formData.amount) || 0,
-      down: parseFloat(formData.down) || 0,
-    };
-    requestConfirmation(
-      editingId ? 'Update this bill?' : 'Create this bill?',
-      `${formData.name} · Bill #${billNo || 'Auto'} will be ${editingId ? 'updated' : 'created'}.`,
-      async () => {
-        const sig = JSON.stringify(payload);
-        if (!editingId && (!billCreateKeyRef.current || billCreateKeyRef.current.sig !== sig)) {
-          billCreateKeyRef.current = { key: newIdempotencyKey(), sig };
-        }
-        try {
-          await request(`/api/bills${editingId ? `/${editingId}` : ''}`, {
-            method: editingId ? 'PUT' : 'POST',
-            body: payload,
-            headers: editingId ? {} : { 'Idempotency-Key': billCreateKeyRef.current.key },
-          });
-          billCreateKeyRef.current = null;
-          await loadBills();
-          loadSummary();
-          resetForm();
-          setShowBillModal(false);
-          setError('');
-        } catch (err) {
-          if (err.status !== 401) setFormError(err.message);
-        }
-      },
-      editingId ? 'Update Bill' : 'Save Bill'
-    );
-  };
-
-  const handleDeleteBill = (id) => {
-    const bill = bills.find((b) => b.id === id);
-    requestConfirmation(
-      'Delete bill permanently?',
-      `${bill ? `${bill.name} · Bill #${bill.billNo}` : 'This bill'} will be permanently removed.`,
-      async () => {
-        try { await request(`/api/bills/${id}`, { method: 'DELETE' }); await loadBills(); }
-        catch (err) { if (err.status !== 401) setError(err.message); }
-      },
-      'Delete',
-      true
-    );
-  };
-
-  // Auto-open tracking link with Bill No + Unique Code pre-filled!
-  const getAutoTrackUrl = (bill) => {
-    const origin = window.location.protocol === 'file:' ? 'http://localhost:8000' : window.location.origin;
-    if (bill && bill.billNo && bill.tracking_code) {
-      return `${origin}/track?billNo=${encodeURIComponent(bill.billNo)}&code=${encodeURIComponent(bill.tracking_code)}`;
-    }
-    return `${origin}/track`;
-  };
-
-  const buildReadyWhatsAppMessage = (bill) => {
-    const deliveryDateText = bill.delivery_date ? `\n📅 Delivery Date: ${formatDateDDMMYY(bill.delivery_date)}` : '';
-    const workerText = bill.work_completed_by_name ? `\n🧵 কাজ সম্পন্ন করেছেন: ${bill.work_completed_by_name}` : '';
-    const codeText = bill.tracking_code
-      ? `\n🔑 Unique Code: ${bill.tracking_code}\n🔗 লাইভ স্ট্যাটাস দেখুন: ${getAutoTrackUrl(bill)}`
-      : '';
-    const pendingText = Number(bill.pending) > 0 ? `₹${bill.pending}` : '₹0 (Paid)';
-    return `Hello ${bill.name},\n\nআপনার কাজ সম্পন্ন হয়েছে! (Order Ready) ✅\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}${workerText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending (Due): ${pendingText}${codeText}\n\nদোকান থেকে ডেলিভারি নিয়ে যাবেন। ধন্যবাদ — Kalyani Embroidery`;
-  };
-
-  const sendReadyWhatsAppNow = async (bill) => {
-    const msg = buildReadyWhatsAppMessage(bill);
-    window.open(`https://wa.me/${bill.phone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
-    setSendingReadyWhatsApp(true);
-    try {
-      await request(`/api/bills/${bill.id}/ready-whatsapp-sent`, { method: 'POST' });
-      setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, ready_whatsapp_sent: 1 } : b));
-      setMeasurementBill((b) => b?.id === bill.id ? { ...b, ready_whatsapp_sent: 1 } : b);
-      await loadWorkActivity();
-    } catch (err) {
-      if (err.status !== 401) setError(err.message);
-    } finally {
-      setSendingReadyWhatsApp(false);
-      setReadyWhatsAppBill(null);
-    }
-  };
-
-  const openPaymentModal = (bill) => {
-    setPaymentBill(bill);
-    setPayAmountInput(String(Math.max(0, Number(bill.pending) || 0)));
-    setPayMethodInput('UPI');
-    setPaymentError('');
-    setStaffRazorpayBusy(false);
-  };
-
-  const handleStaffRazorpayQr = async () => {
-    if (!paymentBill || Number(paymentBill.pending) <= 0 || staffRazorpayBusy) return;
-    if (!window.Razorpay) {
-      setPaymentError('Razorpay checkout script load hoyni. Page refresh kore abar try korun.');
-      return;
-    }
-    const cleanCode = String(paymentBill.tracking_code || '').trim().toUpperCase();
-    if (!cleanCode) {
-      setPaymentError('Ei bill-er Unique Code nei, tai Razorpay QR generate kora jachhe na.');
-      return;
-    }
-    const bill = paymentBill;
-    setStaffRazorpayBusy(true);
-    setPaymentError('');
-    try {
-      const order = await api('/api/public/razorpay/create-order', {
-        method: 'POST',
-        body: {
-          billNo: bill.billNo,
-          code: cleanCode,
-        },
-      });
-
-      const options = {
-        key: order.keyId || order.key_id,
-        amount: order.amount,
-        currency: order.currency || 'INR',
-        name: 'Kalyani Embroidery',
-        description: `Bill #${bill.billNo} — Due Payment`,
-        order_id: order.orderId || order.order_id,
-        prefill: {
-          name: order.name || bill.name || '',
-          contact: order.phone || bill.phone || '',
-        },
-        theme: { color: '#7c3aed' },
-        method: {
-          upi: true,
-          card: false,
-          netbanking: false,
-          wallet: false,
-          emi: false,
-          paylater: false,
-        },
-        handler: async (response) => {
-          try {
-            const verified = await api('/api/public/razorpay/verify', {
-              method: 'POST',
-              body: {
-                billNo: bill.billNo,
-                code: cleanCode,
-                razorpay_order_id: response.razorpay_order_id,
-                razorpay_payment_id: response.razorpay_payment_id,
-                razorpay_signature: response.razorpay_signature,
-              },
-            });
-            const paidNow = Math.max(0, Number(bill.pending) - Number(verified.pending || 0));
-            const remaining = Math.max(0, Number(verified.pending) || 0);
-            const patch = {
-              down: verified.down,
-              pending: verified.pending,
-              last_payment_method: verified.last_payment_method || 'Razorpay UPI',
-              last_payment_ref: verified.last_payment_ref || response.razorpay_payment_id,
-              last_payment_at: verified.last_payment_at || new Date().toISOString(),
-            };
-            setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)));
-            setMeasurementBill((b) => (b?.id === bill.id ? { ...b, ...patch } : b));
-            setPaymentBill(null);
-            setPaymentDoneAlert({
-              name: bill.name,
-              billNo: bill.billNo,
-              paidNow: paidNow || Number(bill.pending),
-              remaining,
-              method: 'Razorpay UPI',
-              fullPaid: remaining <= 0,
-            });
-            loadSummary();
-            await loadWorkActivity();
-          } catch (err) {
-            setPaymentError(err.message || 'Payment verification failed. Please check Razorpay dashboard.');
-          } finally {
-            setStaffRazorpayBusy(false);
-          }
-        },
-        modal: {
-          ondismiss: () => setStaffRazorpayBusy(false),
-        },
-      };
-
-      const rzp = new window.Razorpay(options);
-      rzp.on('payment.failed', (resp) => {
-        setPaymentError(resp?.error?.description || 'Payment failed. Please try again.');
-        setStaffRazorpayBusy(false);
-      });
-      rzp.open();
-    } catch (err) {
-      setPaymentError(err.message || 'Could not generate Razorpay QR.');
-      setStaffRazorpayBusy(false);
-    }
-  };
-
-  const handleRecordPayment = async (e) => {
-    e.preventDefault();
-    if (!paymentBill) return;
-    setPaymentError('');
-    const amt = Number(payAmountInput);
-    const maxDue = Math.max(0, Number(paymentBill.pending) || 0);
-    if (!Number.isFinite(amt) || amt <= 0) {
-      return setPaymentError('Valid payment amount দিন (0-er beshi).');
-    }
-    if (amt > maxDue + 0.001) {
-      return setPaymentError(`Pending due (₹${maxDue})-er beshi amount dewa jabe na.`);
-    }
-
-    const bill = paymentBill;
-    const body = { payAmount: amt, method: payMethodInput, paymentRef: '' };
-    const sig = JSON.stringify(body);
-    if (!paymentKeyRef.current || paymentKeyRef.current.sig !== sig) {
-      paymentKeyRef.current = { key: newIdempotencyKey(), sig };
-    }
-    const idemKey = paymentKeyRef.current.key;
-
-    const before = {
-      down: bill.down,
-      pending: bill.pending,
-      last_payment_method: bill.last_payment_method,
-      last_payment_ref: bill.last_payment_ref,
-      last_payment_at: bill.last_payment_at,
-    };
-    const newDown = Math.round((Number(bill.down) + amt) * 100) / 100;
-    const newPending = Math.max(0, Math.round((Number(bill.amount) - newDown) * 100) / 100);
-    const applyPatch = (patch) => {
-      setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)));
-      setMeasurementBill((b) => (b?.id === bill.id ? { ...b, ...patch } : b));
-    };
-
-    beginMutation();
-    applyPatch({ down: newDown, pending: newPending });
-    setPaymentBill(null);
-    setPaymentDoneAlert({
-      name: bill.name, billNo: bill.billNo, paidNow: amt, remaining: newPending,
-      method: payMethodInput, fullPaid: newPending <= 0,
-    });
-    setRecordingPayment(true);
-    try {
-      const updated = await request(`/api/bills/${bill.id}/record-payment`, {
-        method: 'POST',
-        body,
-        headers: { 'Idempotency-Key': idemKey },
-      });
-      applyPatch(updated);
-      paymentKeyRef.current = null;
-      const remaining = Math.max(0, Number(updated.pending) || 0);
-      setPaymentDoneAlert({
-        name: bill.name, billNo: bill.billNo, paidNow: amt, remaining,
-        method: payMethodInput, fullPaid: remaining <= 0,
-      });
-      loadSummary();
-      await loadWorkActivity();
-    } catch (err) {
-      if (err.status !== 401) {
-        applyPatch(before);
-        setPaymentDoneAlert(null);
-        setPaymentBill(bill);
-        setPayAmountInput(String(amt));
-        setPaymentError(err.message);
-      }
-    } finally {
-      endMutation();
-      setRecordingPayment(false);
-    }
-  };
-
-  const sendWhatsApp = (bill) => {
-    const deliveryDateText = bill.delivery_date ? `\n📅 Delivery Date: ${formatDateDDMMYY(bill.delivery_date)}` : '';
-    const codeText = bill.tracking_code
-      ? `\n🔑 Unique Code: ${bill.tracking_code}\n🔗 Order Status Link: ${getAutoTrackUrl(bill)}`
-      : '';
-    const msg = `Hello ${bill.name},\n\nYour Bill Details (Kalyani Embroidery):\n📋 Bill No: ${bill.billNo}\n📦 Item: ${bill.item}${deliveryDateText}\n💰 Total Amount: ₹${bill.amount}\n✅ Advance Payment: ₹${bill.down}\n⏳ Pending Amount: ₹${bill.pending}${codeText}\n\nThank you!`;
-    requestConfirmation('Send WhatsApp message?', `Bill details & auto-track link for ${bill.name} will open in WhatsApp.`, () => {
-      window.open(`https://wa.me/${bill.phone}?text=${encodeURIComponent(msg)}`, '_blank', 'noopener,noreferrer');
-    }, 'Open WhatsApp');
-  };
-
-  // Start Work (In Progress)
-  const updateWorkStatusInProgress = async (bill, workerId = '') => {
-    setSavingWorkTracking(true);
-    setWorkTrackingError('');
-    setWorkTrackingNotice('');
-    try {
-      const updated = await request(`/api/bills/${bill.id}/work-status`, {
-        method: 'PUT',
-        body: { status: 'in_progress', workerId: workerId || (isAdmin ? '' : user.user_id) },
-      });
-      setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, ...updated } : b));
-      setMeasurementBill((b) => b?.id === bill.id ? { ...b, ...updated } : b);
-      setWorkTrackingNotice('কাজ "In Progress" হিসেবে আপডেট হয়েছে।');
-      await loadWorkActivity();
-    } catch (err) {
-      if (err.status !== 401) setWorkTrackingError(err.message);
-    } finally {
-      setSavingWorkTracking(false);
-    }
-  };
-
-  // Mark Complete -> Triggers WhatsApp Popup!
-  const markWorkComplete = (bill) => {
-    if (!bill.assigned_to) {
-      setWorkTrackingError('Assign this job before marking it complete.');
-      return;
-    }
-    const assignedWorker = employeeUsers.find((worker) => worker.user_id === bill.assigned_to);
-    if (isAdmin && !isOwner && assignedWorker?.role === 'owner') {
-      setWorkTrackingError('Only the owner can update a job assigned to the owner.');
-      return;
-    }
-    if (!isAdmin && bill.assigned_to !== user.user_id) {
-      setWorkTrackingError('Only the assigned employee can complete this job.');
-      return;
-    }
-    requestConfirmation(
-      'Mark this job as complete?',
-      `${bill.name} · Bill #${bill.billNo} will be marked completed by ${bill.assigned_to_name || user.name}.`,
-      async () => {
-        setSavingWorkTracking(true);
-        setWorkTrackingError('');
-        const before = {
-          work_status: bill.work_status,
-          work_completed_by: bill.work_completed_by,
-          work_completed_by_name: bill.work_completed_by_name,
-          work_completed_at: bill.work_completed_at,
-        };
-        const applyPatch = (patch) => {
-          setBills((prev) => prev.map((b) => (b.id === bill.id ? { ...b, ...patch } : b)));
-          setMeasurementBill((b) => (b?.id === bill.id ? { ...b, ...patch } : b));
-        };
-        beginMutation();
-        applyPatch({
-          work_status: 'completed',
-          work_completed_by: bill.assigned_to,
-          work_completed_by_name: bill.assigned_to_name,
-          work_completed_at: new Date().toISOString(),
-        });
-        try {
-          const completion = await request(`/api/bills/${bill.id}/work-complete`, { method: 'POST' });
-          applyPatch(completion);
-          setReadyWhatsAppBill({ ...bill, ...completion });
-          loadSummary();
-          await loadWorkActivity();
-        } catch (err) {
-          if (err.status !== 401) {
-            applyPatch(before);
-            setWorkTrackingError(err.message);
-          }
-        } finally {
-          endMutation();
-          setSavingWorkTracking(false);
-        }
-      },
-      'Mark Complete'
-    );
-  };
-
-  const submitWorkChange = () => {
-    if (!measurementBill || !workEditEmployee) return;
-    const target = employeeUsers.find((a) => a.user_id === workEditEmployee);
-    if (!target) return setWorkTrackingError('Select a valid employee.');
-    requestConfirmation(
-      isAdmin ? 'Reassign this job?' : 'Request employee change?',
-      `${measurementBill.name} · Bill #${measurementBill.billNo}: ${isAdmin ? `Assign to ${target.name}.` : `Send request to assign to ${target.name}.`}`,
-      async () => {
-        setSavingWorkTracking(true);
-        setWorkTrackingError('');
-        setWorkTrackingNotice('');
-        try {
-          if (isAdmin) {
-            const res = await request(`/api/bills/${measurementBill.id}/work-complete`, { method: 'PUT', body: { workerId: target.user_id } });
-            setBills((prev) => prev.map((b) => b.id === measurementBill.id ? { ...b, ...res } : b));
-            setMeasurementBill((b) => b?.id === measurementBill.id ? { ...b, ...res } : b);
-            setWorkTrackingNotice('Employee assignment updated.');
-          } else {
-            const res = await request(`/api/bills/${measurementBill.id}/work-change-request`, { method: 'POST', body: { workerId: target.user_id } });
-            setBills((prev) => prev.map((b) => b.id === measurementBill.id ? { ...b, ...res } : b));
-            setMeasurementBill((b) => b?.id === measurementBill.id ? { ...b, ...res } : b);
-            setWorkTrackingNotice(target.role === 'owner' ? `Assigned to ${target.name}.` : `Approval request sent to ${target.name}.`);
-          }
-          setWorkEditMode(false);
-          await loadWorkActivity();
-        } catch (err) {
-          if (err.status !== 401) setWorkTrackingError(err.message);
-        } finally {
-          setSavingWorkTracking(false);
-        }
-      },
-      isAdmin ? 'Reassign' : 'Send Request'
-    );
-  };
-
-  const respondToWorkChange = (cr, accept) => {
-    requestConfirmation(
-      accept ? 'Accept employee change?' : 'Reject employee change?',
-      `${cr.customer_name} · Bill #${cr.billNo}`,
-      async () => {
-        setSavingWorkTracking(true);
-        try {
-          const res = await request(`/api/bills/${cr.bill_id}/work-change-response`, { method: 'POST', body: { accept } });
-          setBills((prev) => prev.map((b) => b.id === cr.bill_id ? { ...b, ...res } : b));
-          setMeasurementBill((b) => b?.id === cr.bill_id ? { ...b, ...res } : b);
-          setPendingWorkRequests((prev) => prev.filter((item) => item.bill_id !== cr.bill_id));
-          await loadWorkActivity();
-        } catch (err) {
-          if (err.status !== 401) setWorkTrackingError(err.message);
-        } finally {
-          setSavingWorkTracking(false);
-        }
-      },
-      accept ? 'Accept' : 'Reject'
-    );
-  };
-
-  const handleImageUpload = (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onloadend = () => {
-      setAvatarUrl(reader.result);
-      localStorage.setItem(PROFILE_AVATAR_KEY + user.user_id, reader.result);
-    };
-    reader.readAsDataURL(file);
-  };
-
-  const removeAvatar = () => {
-    setAvatarUrl('');
-    localStorage.removeItem(PROFILE_AVATAR_KEY + user.user_id);
-  };
-
-  const handleLogoutAll = async () => {
-    try { await request('/api/logout-all', { method: 'POST' }); } catch {}
-    onLogout();
-  };
-
-  const describeWorkActivity = (activity) => {
-    const billLabel = `${activity.customer_name} · Bill #${activity.bill_no}`;
-    switch (activity.event_type) {
-      case 'bill_created': return `${activity.actor_name} created a new bill — ${activity.customer_name} (${activity.target_worker_name}).`;
-      case 'bill_updated': return `${activity.actor_name} updated a bill — ${activity.customer_name} (${activity.target_worker_name}).`;
-      case 'bill_deleted': return `${activity.actor_name} deleted a bill — ${activity.customer_name} (${activity.target_worker_name}).`;
-      case 'user_created': return `${activity.actor_name} added user ${activity.customer_name} (${activity.target_worker_name}).`;
-      case 'user_deleted': return `${activity.actor_name} deleted user ${activity.customer_name}.`;
-      case 'user_role_updated': return `${activity.actor_name} changed ${activity.customer_name}'s role to ${activity.target_worker_name}.`;
-      case 'user_password_updated': return `${activity.actor_name} updated password for ${activity.customer_name}.`;
-      case 'user_email_updated': return `${activity.actor_name} updated email for ${activity.customer_name}.`;
-      case 'work_status_updated': return `${activity.actor_name} updated status — ${billLabel} (${activity.target_worker_name}).`;
-      case 'work_completed': return `${activity.actor_name} marked job complete for ${activity.target_worker_name} — ${billLabel}.`;
-      case 'ready_whatsapp_sent': return `${activity.actor_name} sent Order Ready WhatsApp — ${activity.customer_name} (${activity.target_worker_name}).`;
-      case 'payment_recorded': return `${activity.actor_name} recorded payment ${activity.target_worker_name} for ${activity.customer_name} · Bill #${activity.bill_no}.`;
-      case 'work_assigned': return `${activity.actor_name} reassigned job to ${activity.target_worker_name} — ${billLabel}.`;
-      case 'work_change_requested': return `${activity.actor_name} requested reassignment to ${activity.target_worker_name} — ${billLabel}.`;
-      case 'work_change_accepted': return `${activity.actor_name} accepted reassignment to ${activity.target_worker_name} — ${billLabel}.`;
-      case 'work_change_rejected': return `${activity.actor_name} rejected reassignment — ${billLabel}.`;
-      default: return `${activity.actor_name} updated ${billLabel}.`;
-    }
-  };
-
-  const exportCsv = async () => {
-    const exportRows = [];
-    let offset = 0;
-    try {
-      for (;;) {
-        const { data, headers: resHeaders } = await fetchBillPage(offset, MAX_PAGE);
-        exportRows.push(...data);
-        offset += data.length;
-        if (data.length === 0 || offset >= (Number(resHeaders.get('X-Total-Count')) || 0)) break;
-      }
-    } catch (err) {
-      if (err.status !== 401) setError(err.message);
-      return;
-    }
-    const headers = ['Bill No', 'Unique Code', 'Customer Name', 'Phone', 'Item', 'Amount', 'Advance', 'Pending', 'Delivery Date', 'Status', 'Worker'];
-    const esc = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const rows = exportRows.map((b) => [
-      b.billNo, b.tracking_code || '', b.name, `+${b.phone}`, b.item,
-      b.amount, b.down, b.pending, formatDateDDMMYY(b.delivery_date),
-      getBillWorkStage(b), b.work_completed_by_name || b.assigned_to_name || '',
-    ].map(esc).join(','));
-    const csv = [headers.join(','), ...rows].join('\n');
-    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `kalyani-bills-${todayDate}.csv`;
-    a.click();
-    URL.revokeObjectURL(url);
-  };
-
-  // Delivery Reminder logic
-  const [todayY, todayM, todayD] = todayDate.split('-').map(Number);
-  const reminderLimitDate = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 3));
-  const tomorrowDateValue = getLocalDateKey(new Date(todayY, todayM - 1, todayD + 1));
-  const activeDeliveryAlert = alertBills.find((b) => !dismissedDeliveryAlertIds.has(b.id));
-
-  const acceptDeliveryAlert = (bill) => {
-    requestConfirmation('Accept delivery reminder?', `Turn off reminder for ${bill.name} · Bill #${bill.billNo}?`, async () => {
-      setAcceptingDeliveryAlert(true);
-      try {
-        await request(`/api/bills/${bill.id}/delivery-alert/accept`, { method: 'POST' });
-        setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, delivery_alert_accepted: 1 } : b));
-        setAlertBills((prev) => prev.filter((b) => b.id !== bill.id));
-      } catch (err) { if (err.status !== 401) setDeliveryAlertError(err.message); }
-      finally { setAcceptingDeliveryAlert(false); }
-    }, 'Accept');
-  };
-
-  const scheduleDeliveryReminder = async (bill) => {
-    if (!deliveryReminderDate) return;
-    setAcceptingDeliveryAlert(true);
-    try {
-      await request(`/api/bills/${bill.id}/delivery-alert/remind`, { method: 'POST', body: { remindOn: deliveryReminderDate } });
-      setBills((prev) => prev.map((b) => b.id === bill.id ? { ...b, delivery_remind_on: deliveryReminderDate } : b));
-      setAlertBills((prev) => prev.filter((b) => b.id !== bill.id));
-      setShowReminderReschedule(false);
-      setDeliveryReminderDate('');
-    } catch (err) { if (err.status !== 401) setDeliveryAlertError(err.message); }
-    finally { setAcceptingDeliveryAlert(false); }
-  };
-
-  const toggleItemOption = (opt) => {
-    const has = selectedItemOptions.includes(opt);
-    const nextSel = has ? selectedItemOptions.filter((i) => i !== opt) : [...selectedItemOptions, opt];
-    const nextQty = { ...itemQuantities, [opt]: has ? 0 : Math.max(1, Number(itemQuantities[opt]) || 1) };
-    setSelectedItemOptions(nextSel);
-    setItemQuantities(nextQty);
-    setFormData({ ...formData, item: buildItemSummary(nextQty) });
-  };
-
-  const updateItemQuantity = (opt, qty) => {
-    const nextQty = { ...itemQuantities, [opt]: Math.max(0, Number(qty) || 0) };
-    setItemQuantities(nextQty);
-    setFormData({ ...formData, item: buildItemSummary(nextQty) });
-  };
-
-  const unreadCount = workActivity.filter((a) => new Date(a.created_at).getTime() > new Date(workActivityLastSeen).getTime()).length;
-  const activeWorkChangeRequest = pendingWorkRequests[0];
-  const measurementAssignee = employeeUsers.find((worker) => worker.user_id === measurementBill?.assigned_to);
-  const adminBlockedByOwnerAssignment = isAdmin && !isOwner && measurementAssignee?.role === 'owner';
-  const canCompleteMeasurementWork = Boolean(
-    measurementBill?.assigned_to &&
-    (isOwner || (!isAdmin && measurementBill.assigned_to === user.user_id) || (isAdmin && measurementAssignee?.role !== 'owner'))
-  );
-  const isDark = theme === 'dark';
-  const cardBg = isDark ? 'border-gray-800 bg-[#181d2c]' : 'border-gray-200 bg-white';
-
-  const sidebarItems = [
-    { id: 'bills', label: 'Bills', icon: <IconBills /> },
-    ...(isAdmin ? [{ id: 'team', label: 'Team', icon: <IconUsers /> }] : []),
-    ...(isAdmin ? [{ id: 'stats', label: 'কাজের হিসাব', icon: <IconStats /> }] : []),
-    { id: 'settings', label: 'Settings', icon: <IconSettings /> },
-  ];
-
-  const totalAmount = summary?.filtered.amount ?? 0;
-  const totalPending = summary?.filtered.pending ?? 0;
-  const completedCount = summary?.counts.completed ?? 0;
-
-  return (
-    <div className={`flex min-h-screen flex-col ${isDark ? 'is-dark bg-[#111521] text-gray-100' : 'bg-[#f8f9fc] text-gray-900'}`}>
-      {/* Top Refrens-style Purple Navbar */}
-      <header className="safe-top-header sticky top-0 z-40 w-full bg-gray-900 text-white shadow-sm">
-        <div className="safe-x flex min-h-[3.5rem] items-center justify-between gap-3 sm:px-5">
-          <div className="flex items-center gap-3">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-              aria-label="Toggle navigation"
-              className="rounded-lg p-1.5 hover:bg-white/10 md:hidden"
-            >
-              ☰
-            </button>
-            <button type="button" onClick={() => setActiveNav('bills')} className="flex items-center gap-2 text-left">
-              <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-white/10 text-sm font-extrabold">K</span>
-              <span className="hidden text-base font-bold tracking-tight sm:inline">Kalyani Embroidery</span>
-            </button>
-          </div>
-
-          {/* Center Global Search Bar (Ctrl+K) */}
-          <div className="relative flex max-w-md flex-1 items-center">
-            <span className="pointer-events-none absolute left-3 text-white/70"><IconSearch /></span>
-            <input
-              ref={searchInputRef}
-              type="text"
-              placeholder="Search bills, customer, phone, code…"
-              value={searchInput}
-              onChange={(e) => { setSearch(e.target.value); if (activeNav !== 'bills') setActiveNav('bills'); }}
-              className="w-full rounded-xl bg-white/15 py-1.5 pl-9 pr-14 text-sm text-white placeholder-white/70 outline-none ring-1 ring-white/15 focus:bg-white/20 focus:ring-white/40"
-            />
-            <span className="pointer-events-none absolute right-2.5 hidden rounded bg-white/15 px-1.5 py-0.5 text-[10px] font-semibold text-white/90 sm:inline">Ctrl K</span>
-          </div>
-
-          {/* Right Actions */}
-          <div className="flex items-center gap-1.5 sm:gap-2.5">
-            <HeaderClock />
-
-            <button
-              type="button"
-              onClick={onOpenTrack}
-              title="Open Customer Tracking Page"
-              className="hidden items-center gap-1 rounded-lg bg-white/15 px-2.5 py-1.5 text-xs font-semibold hover:bg-white/25 sm:inline-flex"
-            >
-              <IconTrack /> <span>Track Page</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={toggleTheme}
-              title="Switch theme"
-              className="rounded-lg p-2 hover:bg-white/15"
-            >
-              {theme === 'light' ? <IconMoon /> : <IconSun />}
-            </button>
-
-            {/* Notifications Bell */}
-            <div className="relative">
-              <button
-                type="button"
-                onClick={() => {
-                  const next = !showWorkNotifications;
-                  setShowWorkNotifications(next);
-                  if (next) {
-                    const nowIso = new Date().toISOString();
-                    localStorage.setItem(`bbs_work_activity_seen_${user.user_id}`, nowIso);
-                    setWorkActivityLastSeen(nowIso);
-                  }
-                }}
-                aria-label="Notifications"
-                className="relative rounded-lg p-2 hover:bg-white/15"
-              >
-                <IconBell />
-                {unreadCount > 0 && (
-                  <span className="badge-pulse absolute right-0.5 top-0.5 flex h-4 min-w-4 items-center justify-center rounded-full bg-red-500 px-1 text-[10px] font-bold text-white">
-                    {unreadCount > 99 ? '99+' : unreadCount}
-                  </span>
-                )}
-              </button>
-              {showWorkNotifications && (
-                <div className={`pop-in absolute right-0 top-full z-50 mt-2 w-80 max-w-[calc(100vw-1.5rem)] rounded-2xl border shadow-2xl ${cardBg} ${isDark ? 'text-gray-100' : 'text-gray-900'}`}>
-                  <div className={`flex items-center justify-between border-b px-4 py-3 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-                    <h3 className="text-sm font-bold">Notifications</h3>
-                    <button type="button" onClick={() => setShowWorkNotifications(false)} className="text-xs opacity-60 hover:opacity-100">✕</button>
-                  </div>
-                  {workActivityError && <p className="px-4 pt-2 text-xs text-red-500">{workActivityError}</p>}
-                  <div className="max-h-80 overflow-y-auto">
-                    {workActivity.length === 0 ? (
-                      <p className="px-4 py-6 text-center text-xs opacity-60">No recent notifications.</p>
-                    ) : (
-                      workActivity.map((act) => (
-                        <div key={act.id} className={`border-b px-4 py-2.5 last:border-0 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-                          <p className="text-xs leading-relaxed">{describeWorkActivity(act)}</p>
-                          <p className="mt-1 text-[10px] opacity-55">{new Date(act.created_at).toLocaleString()}</p>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* User Avatar Button */}
-            <button
-              type="button"
-              onClick={() => setActiveNav('settings')}
-              title="Profile & Settings"
-              className="flex items-center gap-2 rounded-full bg-white/15 py-1 pl-1 pr-2.5 text-left hover:bg-white/25"
-            >
-              <div className="flex h-7 w-7 items-center justify-center overflow-hidden rounded-full bg-white text-xs font-bold text-violet-700">
-                {avatarUrl ? <img src={avatarUrl} alt="Avatar" className="h-full w-full object-cover" /> : (user.name || user.user_id).slice(0, 1).toUpperCase()}
-              </div>
-              <span className="hidden text-xs font-semibold sm:inline">{user.name}</span>
-            </button>
-          </div>
-        </div>
-      </header>
-
-      {/* Body Layout: Slim Refrens Left Sidebar + Main Workspace */}
-      <div className="flex flex-1">
-        {/* Desktop Sidebar */}
-        <aside className={`hidden w-16 shrink-0 flex-col items-center justify-between border-r py-4 md:flex ${isDark ? 'border-gray-800 bg-[#151927]' : 'border-gray-200 bg-white'}`}>
-          <div className="flex flex-col items-center gap-2">
-            <div className="mb-3 flex h-9 w-9 items-center justify-center rounded-xl bg-gray-900 text-xs font-bold text-white shadow-xs" title="Kalyani Embroidery">
-              KE
-            </div>
-            {sidebarItems.map((item) => {
-              const active = activeNav === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveNav(item.id)}
-                  title={item.label}
-                  className={`flex h-10 w-10 items-center justify-center rounded-xl transition ${
-                    active
-                      ? 'bg-violet-100 text-violet-700 shadow-xs'
-                      : isDark ? 'text-gray-400 hover:bg-white/5 hover:text-white' : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900'
-                  }`}
-                >
-                  {item.icon}
-                </button>
-              );
-            })}
-          </div>
-
-          <button
-            type="button"
-            onClick={() => requestConfirmation('Sign out?', 'You will be logged out of this device.', onLogout, 'Log Out')}
-            title="Logout"
-            className={`flex h-10 w-10 items-center justify-center rounded-xl ${isDark ? 'text-gray-400 hover:bg-red-500/15 hover:text-red-400' : 'text-gray-500 hover:bg-red-50 hover:text-red-600'}`}
-          >
-            <IconLogout />
-          </button>
-        </aside>
-
-        {/* Mobile Nav Drawer */}
-        {mobileMenuOpen && (
-          <div className="fixed inset-0 z-50 bg-slate-950/50 md:hidden" onClick={() => setMobileMenuOpen(false)}>
-            <div onClick={(e) => e.stopPropagation()} className={`safe-top-header safe-bottom flex h-full w-64 flex-col justify-between px-4 shadow-2xl ${isDark ? 'bg-[#151927] text-white' : 'bg-white text-gray-900'}`}>
-              <div className="space-y-1 pt-4">
-                <p className="mb-4 px-3 text-base font-bold">Kalyani Embroidery</p>
-                {sidebarItems.map((item) => (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => { setActiveNav(item.id); setMobileMenuOpen(false); }}
-                    className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold ${activeNav === item.id ? 'bg-violet-100 text-violet-700' : 'opacity-80 hover:bg-gray-100/10'}`}
-                  >
-                    {item.icon}
-                    <span>{item.label}</span>
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => { setMobileMenuOpen(false); onOpenTrack(); }}
-                  className="flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-semibold opacity-80"
-                >
-                  <IconTrack /> <span>Customer Track Page</span>
-                </button>
-              </div>
-              <button
-                type="button"
-                onClick={() => { setMobileMenuOpen(false); requestConfirmation('Sign out?', 'You will be logged out.', onLogout, 'Log Out'); }}
-                className="flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2.5 text-sm font-semibold text-red-600"
-              >
-                <IconLogout /> Logout
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Main Workspace Content */}
-        <main className="min-w-0 flex-1 p-4 sm:p-6">
-          {error && <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{error}</div>}
-
-          {activeNav === 'bills' && (
-            <div className="space-y-5">
-              {/* Top Row: Title + "+ Create New" button */}
-              <div className="flex flex-wrap items-center justify-between gap-4">
-                <div>
-                  <h1 className="text-lg font-bold">Bills & Orders</h1>
-                  <div className="mt-2.5 flex items-center gap-3 overflow-x-auto border-b border-gray-200/70 pb-0.5 text-xs whitespace-nowrap sm:gap-5 sm:text-sm">
-                    {[
-                      { id: 'all', label: `All (${summary ? summary.counts.all : billsTotal})` },
-                      { id: 'received', label: 'Received' },
-                      { id: 'in_progress', label: 'In Progress' },
-                      { id: 'completed', label: `Done (${completedCount})` },
-                      { id: 'due', label: 'Due' },
-                    ].map((t) => (
-                      <button
-                        key={t.id}
-                        type="button"
-                        onClick={() => setBillTab(t.id)}
-                        className={`shrink-0 pb-2 font-semibold transition ${
-                          billTab === t.id
-                            ? 'border-b-2 border-violet-600 text-violet-600'
-                            : 'opacity-60 hover:opacity-100'
-                        }`}
-                      >
-                        {t.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={exportCsv}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-semibold ${isDark ? 'border-gray-700 bg-[#181d2c] hover:bg-white/5' : 'border-gray-300 bg-white hover:bg-gray-50'}`}
-                  >
-                    <IconDownload /> Download CSV
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { resetForm(); setShowBillModal(true); }}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#e11d6b] px-4 py-2 text-sm font-semibold text-white shadow-sm hover:bg-[#be185d]"
-                  >
-                    + Create New
-                  </button>
-                </div>
-              </div>
-
-              {/* Collapsible Filters Bar (Refrens style) */}
-              <div className={`rounded-xl border px-4 py-2.5 ${cardBg}`}>
-                <div className="flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setShowFilters(!showFilters)}
-                    className="flex items-center gap-2 text-sm font-semibold"
-                  >
-                    <span className="text-xs">{showFilters ? '▼' : '▶'}</span>
-                    <span>Filters</span>
-                    {(filterItem || filterWorker) && <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10px] font-bold text-violet-700">Active</span>}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => { setFilterItem(''); setFilterWorker(''); setSearch(''); setSearchTerm(''); setBillTab('all'); }}
-                    className="text-xs font-semibold opacity-65 hover:opacity-100"
-                  >
-                    ↻ Reset
-                  </button>
-                </div>
-                {showFilters && (
-                  <div className="mt-3 grid grid-cols-1 gap-3 border-t border-gray-200/40 pt-3 sm:grid-cols-3">
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold opacity-70">Filter by Item</label>
-                      <select value={filterItem} onChange={(e) => setFilterItem(e.target.value)} className="ref-input py-1.5 text-xs">
-                        <option value="">All Items</option>
-                        {ITEM_OPTIONS.map((i) => <option key={i} value={i}>{i}</option>)}
-                      </select>
-                    </div>
-                    <div>
-                      <label className="mb-1 block text-xs font-semibold opacity-70">Filter by Worker</label>
-                      <select value={filterWorker} onChange={(e) => setFilterWorker(e.target.value)} className="ref-input py-1.5 text-xs">
-                        <option value="">All Staff</option>
-                        {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name}</option>)}
-                      </select>
-                    </div>
-                  </div>
-                )}
-              </div>
-
-              {/* KPI Summary Strip: compact 3-col on mobile, spacious on desktop */}
-              <div className="grid grid-cols-3 gap-2 sm:gap-3">
-                <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
-                  <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Bills</p>
-                  <p className="mt-0.5 text-sm font-bold sm:mt-1 sm:text-2xl">{summary ? summary.filtered.count : (billsLoading ? '…' : billsTotal)}</p>
-                </div>
-                <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
-                  <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">Total</p>
-                  <p className="mt-0.5 truncate text-sm font-bold text-violet-600 sm:mt-1 sm:text-2xl">₹{totalAmount}</p>
-                </div>
-                <div className={`rounded-xl border px-2.5 py-2 sm:p-4 ${cardBg}`}>
-                  <p className="truncate text-[10px] font-medium opacity-65 sm:text-xs">{totalPending > 0 ? 'Due' : 'Payment Status'}</p>
-                  <p className={`mt-0.5 truncate text-sm font-bold sm:mt-1 sm:text-2xl ${totalPending > 0 ? 'text-rose-600' : 'text-emerald-600'}`}>
-                    {totalPending > 0 ? `₹${totalPending}` : 'All Paid'}
-                  </p>
-                </div>
-              </div>
-
-              {/* Bills Table */}
-              <div className={`overflow-hidden rounded-2xl border shadow-xs ${cardBg}`}>
-                <div className="overflow-x-auto">
-                  <table className="w-full text-left text-xs whitespace-nowrap sm:text-sm">
-                    <thead className={isDark ? 'bg-gray-900/70 text-gray-300' : 'bg-gray-50 text-gray-600'}>
-                      <tr>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Customer</th>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Phone</th>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Bill & Code</th>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Item</th>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Billing</th>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Delivery</th>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Status</th>
-                        <th className="px-2.5 py-2.5 font-semibold sm:px-4 sm:py-3">Actions</th>
-                      </tr>
-                    </thead>
-                    <tbody className={`divide-y ${isDark ? 'divide-gray-800' : 'divide-gray-100'}`}>
-                      {billsLoading && bills.length === 0 ? <BillRowsSkeleton /> : bills.length > 0 ? bills.map((bill) => {
-                        const stage = getBillWorkStage(bill);
-                        return (
-                          <tr key={bill.id} className={isDark ? 'hover:bg-white/5' : 'hover:bg-purple-50/40'}>
-                            <td className="px-4 py-3">
-                              <button type="button" onClick={() => setMeasurementBill(bill)} className="font-semibold text-violet-600 hover:underline">
-                                {bill.name}
-                              </button>
-                              <div className="text-[11px] opacity-60">{formatDateDDMMYY(bill.created_at)} · by {bill.created_by_name || bill.created_by || '—'}</div>
-                            </td>
-                            <td className="px-4 py-3 font-mono text-xs">+{bill.phone}</td>
-                            <td className="px-4 py-3">
-                              <div className="font-semibold">#{bill.billNo}</div>
-                              {bill.tracking_code && (
-                                <div className="font-mono text-[11px] text-violet-600" title="Customer Unique Code">🔑 {bill.tracking_code}</div>
-                              )}
-                            </td>
-                            <td className="px-4 py-3">{bill.item || '—'}</td>
-                            <td className="px-4 py-3">
-                              <div className="font-semibold">₹{bill.amount}</div>
-                              <div className="text-xs">
-                                {Number(bill.pending) > 0 ? (
-                                  <>
-                                    <span className="font-semibold text-emerald-600">Adv ₹{bill.down}</span>
-                                    {' · '}
-                                    <span className="font-semibold text-rose-600">Due ₹{bill.pending}</span>
-                                  </>
-                                ) : (
-                                  <span className="font-bold text-emerald-600">✓ All Paid</span>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 text-xs font-medium">{formatDateDDMMYY(bill.delivery_date)}</td>
-                            <td className="px-4 py-3">
-                              {stage === 'completed' ? (
-                                <div>
-                                  <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">✓ সম্পন্ন</span>
-                                  <div className="mt-0.5 text-[11px] opacity-75">{bill.work_completed_by_name}</div>
-                                </div>
-                              ) : stage === 'in_progress' ? (
-                                <div>
-                                  <span className="inline-flex rounded-full bg-blue-100 px-2.5 py-0.5 text-[11px] font-bold text-blue-800">🧵 কাজ চলছে</span>
-                                  {bill.assigned_to_name && <div className="mt-0.5 text-[11px] opacity-75">{bill.assigned_to_name}</div>}
-                                </div>
-                              ) : (
-                                <span className="inline-flex rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">অপেক্ষায়</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <button
-                                  type="button"
-                                  onClick={() => setMeasurementBill(bill)}
-                                  className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-bold text-white hover:bg-violet-700"
-                                >
-                                  মাপ
-                                </button>
-                                {!bill.work_completed_by && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setMeasurementBill(bill)}
-                                    disabled={savingWorkTracking}
-                                    className="rounded-lg bg-emerald-600 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
-                                  >
-                                    কাজ সম্পন্ন
-                                  </button>
-                                )}
-                                {bill.work_completed_by && Number(bill.ready_whatsapp_sent) !== 1 && (
-                                  <button
-                                    type="button"
-                                    onClick={() => setReadyWhatsAppBill(bill)}
-                                    className="rounded-lg bg-amber-500 px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-amber-600"
-                                  >
-                                    📩 Ready Msg বাকি
-                                  </button>
-                                )}
-                                {Number(bill.pending) > 0 ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => openPaymentModal(bill)}
-                                    className="rounded-lg border border-violet-300 bg-violet-50 px-2.5 py-1 text-xs font-semibold text-violet-800 hover:bg-violet-100"
-                                  >
-                                    💳 Pay / UPI
-                                  </button>
-                                ) : (
-                                  <span className="inline-flex items-center rounded-lg bg-emerald-100 px-2.5 py-1 text-xs font-bold text-emerald-800">✓ All Paid</span>
-                                )}
-                                <button type="button" onClick={() => sendWhatsApp(bill)} className="rounded-lg border border-emerald-300 bg-emerald-50 px-2.5 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-100">WhatsApp</button>
-                                <button type="button" onClick={() => handleEdit(bill)} className="rounded-lg border border-gray-300 px-2.5 py-1 text-xs font-semibold hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-white/5">Edit</button>
-                                {isAdmin && (
-                                  <button type="button" onClick={() => handleDeleteBill(bill.id)} className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-1 text-xs font-semibold text-red-700 hover:bg-red-100">Delete</button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      }) : (
-                        <tr>
-                          <td colSpan={8} className="px-6 py-14 text-center opacity-60">
-                            <p className="text-sm font-semibold">No bills to show</p>
-                            <p className="mt-1 text-xs">Click "+ Create New" to add your first bill.</p>
-                          </td>
-                        </tr>
-                      )}
-                    </tbody>
-                  </table>
-                </div>
-                {bills.length < billsTotal && (
-                  <div className={`flex justify-center border-t p-3 ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-                    <button
-                      type="button"
-                      onClick={loadMoreBills}
-                      disabled={loadingMoreBills}
-                      className="rounded-xl border border-violet-200 bg-violet-50 px-4 py-2 text-xs font-semibold text-violet-700 hover:bg-violet-100 disabled:opacity-60"
-                    >
-                      {loadingMoreBills ? 'Loading…' : `Load more (${billsTotal - bills.length} left)`}
-                    </button>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
-          {activeNav === 'team' && isAdmin && (
-            <TeamManagementView request={request} currentUserId={user.user_id} theme={theme} />
-          )}
-
-          {activeNav === 'stats' && isAdmin && (
-            <div className="space-y-4">
-              <div className="flex items-center justify-between">
-                <div>
-                  <h1 className="text-lg font-bold">📊 কাজের হিসাব (Daily Work Summary)</h1>
-                  <p className="text-xs opacity-65">IST date-wise completed job count by staff.</p>
-                </div>
-                <button type="button" onClick={loadWorkStats} className="rounded-lg border border-gray-300 px-3 py-1.5 text-xs font-semibold hover:bg-gray-100">↻ Refresh</button>
-              </div>
-              {workStatsError && <div className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">{workStatsError}</div>}
-              <div className={`overflow-hidden rounded-2xl border ${cardBg}`}>
-                {loadingWorkStats ? (
-                  <p className="p-6 sm:p-8 text-center text-sm opacity-65">Loading summary…</p>
-                ) : workStats.length === 0 ? (
-                  <p className="p-6 sm:p-8 text-center text-sm opacity-65">No completed jobs yet.</p>
-                ) : (
-                  <table className="w-full text-left text-sm">
-                    <thead className={isDark ? 'bg-gray-900/70 text-gray-300' : 'bg-gray-50 text-gray-600'}>
-                      <tr>
-                        <th className="px-5 py-3 text-xs font-semibold">Date (IST)</th>
-                        <th className="px-5 py-3 text-xs font-semibold">Employee</th>
-                        <th className="px-5 py-3 text-xs font-semibold">Role</th>
-                        <th className="px-5 py-3 text-right text-xs font-semibold">Jobs Completed</th>
-                      </tr>
-                    </thead>
-                    <tbody className={`divide-y ${isDark ? 'divide-gray-800' : 'divide-gray-100'}`}>
-                      {workStats.map((entry) => (
-                        <tr key={`${entry.work_date}-${entry.worker_id}`}>
-                          <td className="px-5 py-3 font-mono text-xs">{entry.work_date}</td>
-                          <td className="px-5 py-3 font-semibold">{entry.worker_name}</td>
-                          <td className="px-5 py-3 text-xs">{entry.worker_role === 'admin' ? 'Admin' : 'Employee'}</td>
-                          <td className="px-5 py-3 text-right font-bold text-violet-600">{entry.job_count}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                )}
-              </div>
-            </div>
-          )}
-
-          {activeNav === 'settings' && (
-            <SettingsView
-              user={user}
-              isAdmin={isAdmin}
-              theme={theme}
-              toggleTheme={toggleTheme}
-              avatarUrl={avatarUrl}
-              onUploadAvatar={handleImageUpload}
-              onRemoveAvatar={removeAvatar}
-              request={request}
-              onProfileUpdated={(updated) => onUpdateUser({ name: updated.name })}
-              onTokenRefreshed={onRefreshToken}
-              onLogoutAll={handleLogoutAll}
-              workActivity={workActivity}
-              describeWorkActivity={describeWorkActivity}
-              onGoTeam={() => setActiveNav('team')}
-            />
-          )}
-        </main>
-      </div>
-
-      {/* Create / Edit Bill Modal */}
-      {showBillModal && (
-        <div className="fixed inset-0 z-[120] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setShowBillModal(false)}>
-          <div onClick={(e) => e.stopPropagation()} className={`pop-in relative max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border shadow-2xl ${cardBg}`}>
-            <div className={`sticky top-0 z-10 flex items-center justify-between border-b px-6 py-4 ${cardBg} ${isDark ? 'border-gray-800' : 'border-gray-100'}`}>
-              <h2 className="text-lg font-bold">{editingId ? 'Edit Bill' : 'Create New Bill'}</h2>
-              <button type="button" onClick={() => setShowBillModal(false)} className="rounded-lg p-1 text-sm opacity-60 hover:opacity-100">✕</button>
-            </div>
-
-            <form onSubmit={handleSaveBill} className="space-y-4 p-6">
-              {formError && <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-sm text-red-700">{formError}</div>}
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Customer Name*</label>
-                  <input type="text" required placeholder="Letters only" value={formData.name} onChange={(e) => setFormData({ ...formData, name: e.target.value.replace(/[^a-zA-Z\s]/g, '') })} className="ref-input" {...PRIVATE_FIELD} />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Phone (India)*</label>
-                  <div className="flex">
-                    <span className={`inline-flex items-center rounded-l-lg border border-r-0 px-3 text-xs font-semibold ${isDark ? 'border-gray-700 bg-gray-800 text-gray-300' : 'border-gray-300 bg-gray-50 text-gray-600'}`}>+91</span>
-                    <input type="text" required maxLength={10} placeholder="10-digit phone" value={formData.phone} onChange={(e) => setFormData({ ...formData, phone: e.target.value.replace(/[^0-9]/g, '').slice(0, 10) })} className="ref-input rounded-l-none" {...PRIVATE_FIELD} />
-                  </div>
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">
-                    Bill Number {isOwner ? '(Optional — Auto if blank)' : '(Auto-generated)'}
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={50}
-                    disabled={!isOwner}
-                    placeholder={isOwner ? 'Blank rakhle auto-generate hobe' : 'Backend theke auto-generate hobe'}
-                    value={formData.billNo}
-                    onChange={(e) => setFormData({ ...formData, billNo: e.target.value })}
-                    className={`ref-input ${!isOwner ? 'cursor-not-allowed opacity-60' : ''}`}
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Delivery Date (DD-MM-YY)*</label>
-                  <input
-                    type="text"
-                    required
-                    inputMode="numeric"
-                    maxLength={8}
-                    pattern="[0-9]{2}-[0-9]{2}-[0-9]{2}"
-                    placeholder="25-12-26"
-                    value={formData.deliveryDate}
-                    onChange={(e) => {
-                      const d = e.target.value.replace(/\D/g, '').slice(0, 6);
-                      const formatted = d.length > 4 ? `${d.slice(0, 2)}-${d.slice(2, 4)}-${d.slice(4)}` : d.length > 2 ? `${d.slice(0, 2)}-${d.slice(2)}` : d;
-                      setFormData({ ...formData, deliveryDate: formatted });
-                    }}
-                    className="ref-input"
-                  />
-                </div>
-              </div>
-
-              {/* Item Picker */}
-              <div ref={itemPickerRef} className="relative">
-                <label className="mb-1 block text-xs font-semibold">Items & Quantity</label>
-                <button type="button" onClick={() => setShowItemOptions(!showItemOptions)} className="ref-input flex items-center justify-between text-left">
-                  <span className={formData.item ? '' : 'opacity-50'}>{formData.item || 'Select items and quantities'}</span>
-                  <span>{showItemOptions ? '▲' : '▼'}</span>
-                </button>
-                {showItemOptions && (
-                  <div className={`mt-1.5 space-y-2 rounded-xl border p-3 shadow-lg ${cardBg}`}>
-                    {ITEM_OPTIONS.map((item) => {
-                      const checked = selectedItemOptions.includes(item);
-                      return (
-                        <div key={item} className="flex items-center justify-between gap-2">
-                          <label className="flex cursor-pointer items-center gap-2 text-sm">
-                            <input type="checkbox" checked={checked} onChange={() => toggleItemOption(item)} className="h-4 w-4 accent-violet-600" />
-                            <span>{item}</span>
-                          </label>
-                          {checked && (
-                            <input type="number" min="1" value={itemQuantities[item]} onChange={(e) => updateItemQuantity(item, e.target.value)} className="ref-input w-20 py-1 text-center" />
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* Garment Measurements */}
-              <div ref={measurementPickerRef}>
-                <button type="button" onClick={() => setShowMeasurementOptions(!showMeasurementOptions)} className="ref-input flex items-center justify-between text-left font-semibold">
-                  <span>পোশাকের মাপ (ইঞ্চি)</span>
-                  <span>{showMeasurementOptions ? '▲' : '▼'}</span>
-                </button>
-                {showMeasurementOptions && (
-                  <div className={`mt-1.5 grid grid-cols-2 gap-3 rounded-xl border p-3 sm:grid-cols-3 ${cardBg}`}>
-                    {MEASUREMENT_FIELDS.map((field) => (
-                      <label key={field} className="flex flex-col gap-1 text-xs font-medium">
-                        {field}
-                        <div className="flex gap-1.5">
-                          <input
-                            type="text"
-                            maxLength={40}
-                            placeholder="14 বা 14½"
-                            value={formData.measurements[field]}
-                            onChange={(e) => setFormData({ ...formData, measurements: { ...formData.measurements, [field]: e.target.value } })}
-                            className="ref-input py-1.5 text-xs"
-                          />
-                          <button
-                            type="button"
-                            disabled={formData.measurements[field].endsWith('½')}
-                            onClick={() => setFormData({ ...formData, measurements: { ...formData.measurements, [field]: `${formData.measurements[field]}½` } })}
-                            className="rounded-lg border border-gray-300 px-2 text-xs font-bold hover:bg-gray-100 disabled:opacity-40"
-                          >
-                            ½
-                          </button>
-                        </div>
-                      </label>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Total Amount (₹)</label>
-                  <input type="number" min="0" step="0.01" placeholder="0" value={formData.amount} onChange={(e) => setFormData({ ...formData, amount: e.target.value })} className="ref-input" />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Advance Payment (₹)</label>
-                  <input type="number" min="0" step="0.01" placeholder="0" value={formData.down} onChange={(e) => setFormData({ ...formData, down: e.target.value })} className="ref-input" />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-between pt-3">
-                <button type="button" onClick={() => setShowBillModal(false)} className="rounded-lg px-4 py-2 text-sm font-semibold text-violet-600 hover:bg-violet-50">Cancel</button>
-                <button type="submit" className="rounded-xl bg-violet-600 px-6 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-violet-700">
-                  {editingId ? '✓ Update Bill' : '✓ Save Bill'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Measurements & Work Status Modal */}
-      {measurementBill && (
-        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-slate-950/60 p-4 backdrop-blur-xs" onClick={() => setMeasurementBill(null)}>
-          <div onClick={(e) => e.stopPropagation()} className={`pop-in max-h-[90vh] w-full max-w-lg overflow-y-auto rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
-            <div className="mb-4 flex items-start justify-between gap-3">
-              <div>
-                <h2 className="text-lg font-bold">Garment Measurements & Work</h2>
-                <p className="text-xs opacity-70">{measurementBill.name} · Bill #{measurementBill.billNo} · {formatDateDDMMYY(measurementBill.created_at)}</p>
-                {measurementBill.tracking_code && (
-                  <p className="mt-1 font-mono text-xs text-violet-600">🔑 Unique Code: <strong>{measurementBill.tracking_code}</strong></p>
-                )}
-              </div>
-              <button type="button" onClick={() => setMeasurementBill(null)} className="text-lg opacity-60 hover:opacity-100">✕</button>
-            </div>
-
-            <div className={`mb-4 rounded-xl border p-4 text-sm ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'}`}>
-              <p><span className="font-semibold">Bill created by:</span> {measurementBill.created_by_name || measurementBill.created_by || '—'}</p>
-              <p className="mt-1"><span className="font-semibold">Completed by:</span> {measurementBill.work_completed_by_name || 'Not completed yet'}</p>
-              {measurementBill.work_completed_at && (
-                <p className="mt-0.5 text-xs opacity-65">Completed at: {new Date(measurementBill.work_completed_at).toLocaleString()}</p>
-              )}
-
-              {!measurementBill.work_completed_by && !adminBlockedByOwnerAssignment && (
-                <div className="mt-3 space-y-3 border-t border-gray-200/60 pt-3">
-                  {/* Optional: Mark In Progress */}
-                  <div className="flex flex-wrap items-end gap-2">
-                    {isAdmin && (
-                      <label className="flex-1 text-xs font-semibold">
-                        Assign / Start Work
-                        <select value={workStartEmployee} onChange={(e) => setWorkStartEmployee(e.target.value)} className="ref-input mt-1 py-1.5 text-xs">
-                          <option value="">Select staff to assign</option>
-                          {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name}</option>)}
-                        </select>
-                      </label>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => updateWorkStatusInProgress(measurementBill, workStartEmployee)}
-                      disabled={savingWorkTracking || (isAdmin && !workStartEmployee)}
-                      className="rounded-lg bg-blue-600 px-3 py-2 text-xs font-semibold text-white hover:bg-blue-700 disabled:opacity-50"
-                    >
-                      🧵 Assign & Start Work
-                    </button>
-                  </div>
-
-                  <div className="space-y-2 border-t border-gray-200/60 pt-3">
-                    <p className="text-xs opacity-75">
-                      Assigned to: <strong>{measurementBill.assigned_to_name || 'Not assigned yet'}</strong>
-                    </p>
-                    {canCompleteMeasurementWork && (
-                      <button
-                        type="button"
-                        onClick={() => markWorkComplete(measurementBill)}
-                        disabled={savingWorkTracking}
-                        className="w-full rounded-xl bg-emerald-600 py-2 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
-                      >
-                        {savingWorkTracking ? 'Saving…' : '✓ Mark Complete'}
-                      </button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {measurementBill.work_completed_by && (
-                <div className="mt-3 space-y-2 border-t border-gray-200/60 pt-3">
-                  {Number(measurementBill.ready_whatsapp_sent) === 1 ? (
-                    <span className="inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-semibold text-emerald-800">✓ Ready WhatsApp পাঠানো হয়েছে</span>
-                  ) : (
-                    <button type="button" onClick={() => setReadyWhatsAppBill(measurementBill)} className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-bold text-white hover:bg-amber-600">
-                      📲 Ready WhatsApp পাঠান (বাকি আছে)
-                    </button>
-                  )}
-
-                  {measurementBill.work_change_requested_to && (
-                    <p className="text-xs text-amber-600">Pending reassignment to {measurementBill.work_change_requested_to_name}.</p>
-                  )}
-
-                  {!workEditMode ? (
-                    <div>
-                      <button
-                        type="button"
-                        onClick={() => { setWorkEditEmployee(measurementBill.work_completed_by); setWorkEditMode(true); }}
-                        disabled={savingWorkTracking || adminBlockedByOwnerAssignment || (!isAdmin && measurementBill.work_completed_by !== user.user_id) || (!isAdmin && Boolean(measurementBill.work_change_requested_to))}
-                        className="rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-violet-700 disabled:opacity-40"
-                      >
-                        ✎ Edit Assigned Employee
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      <select value={workEditEmployee} onChange={(e) => setWorkEditEmployee(e.target.value)} className="ref-input py-1.5 text-xs">
-                        {employeeUsers.map((w) => <option key={w.user_id} value={w.user_id}>{w.name} ({w.role})</option>)}
-                      </select>
-                      <div className="flex gap-2">
-                        <button type="button" onClick={submitWorkChange} disabled={savingWorkTracking || !workEditEmployee || workEditEmployee === measurementBill.work_completed_by} className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white disabled:opacity-40">
-                          {isAdmin ? 'Save Changes' : employeeUsers.find((w) => w.user_id === workEditEmployee)?.role === 'owner' ? 'Assign to Owner' : 'Request Approval'}
-                        </button>
-                        <button type="button" onClick={() => setWorkEditMode(false)} className="rounded-lg border px-3 py-1.5 text-xs font-semibold">Cancel</button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {workTrackingNotice && <p className="mt-2 text-xs font-medium text-emerald-600">{workTrackingNotice}</p>}
-              {workTrackingError && <p className="mt-2 text-xs font-medium text-red-500">{workTrackingError}</p>}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-sm">
-              {MEASUREMENT_FIELDS.map((field) => (
-                <div key={field} className={`flex justify-between rounded-lg border px-3 py-2 ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'}`}>
-                  <span>{field}</span>
-                  <span className="font-semibold">{measurementBill.measurements?.[field] ? `${measurementBill.measurements[field]}″` : '—'}</span>
-                </div>
-              ))}
-              {measurementBill.measurements?.[LEGACY_COMBINED_MEASUREMENT] && (
-                <div className={`col-span-2 flex justify-between rounded-lg border px-3 py-2 ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'}`}>
-                  <span>{LEGACY_COMBINED_MEASUREMENT}</span>
-                  <span className="font-semibold">{measurementBill.measurements[LEGACY_COMBINED_MEASUREMENT]}″</span>
-                </div>
-              )}
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Record Payment & Razorpay QR Modal */}
-      {paymentBill && (
-        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs" onClick={() => !staffRazorpayBusy && setPaymentBill(null)}>
-          <div role="dialog" aria-modal="true" onClick={(e) => e.stopPropagation()} className={`pop-in max-h-[90vh] w-full max-w-md overflow-y-auto rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
-            <div className="mb-4 flex items-start justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-violet-600">💳 Collect Payment</h2>
-                <p className="text-xs opacity-70">{paymentBill.name} · Bill #{paymentBill.billNo} · Due: ₹{paymentBill.pending}</p>
-              </div>
-              <button type="button" onClick={() => setPaymentBill(null)} className="opacity-60 hover:opacity-100">✕</button>
-            </div>
-
-            {paymentError && <div className="mb-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">{paymentError}</div>}
-
-            <form onSubmit={handleRecordPayment} className="space-y-4">
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Received Amount (₹)*</label>
-                  <input
-                    type="number"
-                    step="0.01"
-                    min="0.01"
-                    max={Math.max(0, Number(paymentBill.pending) || 0)}
-                    required
-                    value={payAmountInput}
-                    onChange={(e) => setPayAmountInput(e.target.value)}
-                    className="ref-input py-1.5 text-sm"
-                  />
-                </div>
-                <div>
-                  <label className="mb-1 block text-xs font-semibold">Method</label>
-                  <select value={payMethodInput} onChange={(e) => setPayMethodInput(e.target.value)} className="ref-input py-1.5 text-sm">
-                    <option value="UPI">UPI</option>
-                    <option value="Cash">Cash</option>
-                  </select>
-                </div>
-              </div>
-
-              {payMethodInput === 'UPI' && (
-                <p className="rounded-xl border border-violet-200/70 bg-violet-50/70 px-3 py-2 text-[11px] text-violet-800 dark:border-violet-800/50 dark:bg-violet-950/30 dark:text-violet-200">
-                  <strong>Generate QR</strong> click korle Razorpay UPI QR khulbe (₹{paymentBill.pending}) — customer scan kore pay korlei auto Paid hoye jabe. Ar direct pay hoye gele <strong>Done</strong> click korun.
-                </p>
-              )}
-
-              <div className="flex flex-wrap items-center justify-end gap-2 pt-2">
-                <button type="button" onClick={() => setPaymentBill(null)} className="rounded-lg px-4 py-2 text-xs font-semibold">Cancel</button>
-                {payMethodInput === 'UPI' && (
-                  <button
-                    type="button"
-                    onClick={handleStaffRazorpayQr}
-                    disabled={staffRazorpayBusy || recordingPayment}
-                    className="rounded-xl bg-emerald-600 px-4 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 disabled:opacity-60"
-                  >
-                    {staffRazorpayBusy ? 'Opening QR…' : '📱 Generate QR'}
-                  </button>
-                )}
-                <button
-                  type="submit"
-                  disabled={recordingPayment || staffRazorpayBusy}
-                  className="rounded-xl bg-violet-600 px-5 py-2 text-xs font-bold text-white shadow-xs hover:bg-violet-700 disabled:opacity-60"
-                >
-                  {recordingPayment ? 'Saving…' : '✓ Done'}
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* Order Ready WhatsApp Popup (Send Now / Send Later) */}
-      {readyWhatsAppBill && (
-        <div className="fixed inset-0 z-[140] flex items-center justify-center bg-slate-950/65 p-4 backdrop-blur-xs">
-          <div role="dialog" aria-modal="true" className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
-            <div className="mb-3 flex items-start justify-between">
-              <div>
-                <h2 className="text-lg font-bold text-emerald-600">✅ কাজ সম্পন্ন! WhatsApp পাঠাবেন?</h2>
-                <p className="text-xs opacity-70">{readyWhatsAppBill.name} · Bill #{readyWhatsAppBill.billNo} · +{readyWhatsAppBill.phone}</p>
-              </div>
-              <button type="button" onClick={() => setReadyWhatsAppBill(null)} className="opacity-60 hover:opacity-100">✕</button>
-            </div>
-            {readyWhatsAppBill.tracking_code && (
-              <div className={`mb-3 flex items-center justify-between rounded-xl border px-3 py-2 text-xs ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-violet-200 bg-violet-50'}`}>
-                <span>🔑 Auto-Track Unique Code</span>
-                <span className="font-mono text-sm font-bold text-violet-700">{readyWhatsAppBill.tracking_code}</span>
-              </div>
-            )}
-            <div className={`mb-4 max-h-48 overflow-y-auto whitespace-pre-wrap rounded-xl border p-3 text-xs leading-relaxed ${isDark ? 'border-gray-700 bg-gray-900/40' : 'border-gray-200 bg-gray-50'}`}>
-              {buildReadyWhatsAppMessage(readyWhatsAppBill)}
-            </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <button type="button" onClick={() => sendReadyWhatsAppNow(readyWhatsAppBill)} disabled={sendingReadyWhatsApp} className="flex-1 rounded-xl bg-emerald-600 py-2.5 text-sm font-bold text-white hover:bg-emerald-700 disabled:opacity-60">
-                {sendingReadyWhatsApp ? 'Opening…' : '📲 এখনই WhatsApp পাঠান'}
-              </button>
-              <button type="button" onClick={() => setReadyWhatsAppBill(null)} className="flex-1 rounded-xl border border-gray-300 py-2.5 text-sm font-semibold hover:bg-gray-100 dark:border-gray-700 dark:hover:bg-white/5">
-                ⏰ পরে পাঠাবো
-              </button>
-            </div>
-            <p className="mt-2.5 text-center text-[11px] opacity-65">
-              "পরে পাঠাবো" করলে বিলের পাশে <strong>📩 Ready Msg বাকি</strong> বাটন থেকে পরেও পাঠাতে পারবেন।
-            </p>
-          </div>
-        </div>
-      )}
-
-      {/* Pending Work Change Request Popup */}
-      {activeWorkChangeRequest && (
-        <div className="fixed inset-0 z-[135] flex items-center justify-center bg-slate-950/65 p-4">
-          <div className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
-            <h2 className="text-lg font-bold">Employee Change Request</h2>
-            <p className="mt-2 text-sm">{activeWorkChangeRequest.requester_name} wants to assign <strong>{activeWorkChangeRequest.customer_name} (Bill #{activeWorkChangeRequest.billNo})</strong> to <strong>{activeWorkChangeRequest.target_name}</strong>.</p>
-            <div className="mt-5 flex justify-end gap-3">
-              <button type="button" onClick={() => respondToWorkChange(activeWorkChangeRequest, false)} className="rounded-xl border px-4 py-2 text-sm font-semibold">Reject</button>
-              <button type="button" onClick={() => respondToWorkChange(activeWorkChangeRequest, true)} className="rounded-xl bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-700">Accept</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Delivery Reminder Popup */}
-      {activeDeliveryAlert && (
-        <div className="fixed inset-0 z-[125] flex items-center justify-center bg-slate-950/65 p-4">
-          <div className={`pop-in w-full max-w-md rounded-2xl border p-6 shadow-2xl ${cardBg}`}>
-            <h2 className="text-lg font-bold">📅 Delivery Reminder</h2>
-            <p className="mt-2 text-sm">Delivery for <strong>{activeDeliveryAlert.name}</strong> (Bill #{activeDeliveryAlert.billNo}) is due on <strong>{formatDateDDMMYY(activeDeliveryAlert.delivery_date)}</strong>.</p>
-            {deliveryAlertError && <p className="mt-2 text-xs text-red-500">{deliveryAlertError}</p>}
-            {showReminderReschedule && (
-              <div className="mt-3">
-                <input type="date" min={tomorrowDateValue} value={deliveryReminderDate} onChange={(e) => setDeliveryReminderDate(e.target.value)} className="ref-input" />
-              </div>
-            )}
-            <div className="mt-5 flex flex-wrap gap-3">
-              <button type="button" onClick={() => acceptDeliveryAlert(activeDeliveryAlert)} disabled={acceptingDeliveryAlert} className="flex-1 rounded-xl bg-violet-600 py-2 text-xs font-semibold text-white">Accept</button>
-              {showReminderReschedule ? (
-                <button type="button" onClick={() => scheduleDeliveryReminder(activeDeliveryAlert)} className="flex-1 rounded-xl bg-amber-500 py-2 text-xs font-semibold text-white">Save Date</button>
-              ) : (
-                <button type="button" onClick={() => { setDeliveryReminderDate(tomorrowDateValue); setShowReminderReschedule(true); }} className="flex-1 rounded-xl bg-amber-500 py-2 text-xs font-semibold text-white">Remind Later</button>
-              )}
-              <button type="button" onClick={() => setDismissedDeliveryAlertIds((s) => new Set(s).add(activeDeliveryAlert.id))} className="flex-1 rounded-xl border py-2 text-xs font-semibold">Dismiss</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Automatic Payment Done Confirmation Banner */}
-      {paymentDoneAlert && (
-        <div className="pop-in fixed bottom-5 left-5 z-[130] w-80 max-w-[calc(100vw-2.5rem)] rounded-2xl border-2 border-emerald-400 bg-emerald-50 p-4 text-emerald-950 shadow-2xl">
-          <div className="flex items-start justify-between gap-2">
-            <div className="flex items-center gap-2">
-              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-emerald-600 text-sm font-bold text-white">✓</span>
-              <p className="text-sm font-extrabold text-emerald-800">
-                {paymentDoneAlert.fullPaid ? 'Payment Done! ✅' : 'Payment Recorded ✅'}
-              </p>
-            </div>
-            <button type="button" onClick={() => setPaymentDoneAlert(null)} className="text-xs text-emerald-700 hover:opacity-100">✕</button>
-          </div>
-          <p className="mt-1.5 text-xs leading-relaxed text-emerald-900">
-            <strong>{paymentDoneAlert.name}</strong> (Bill #{paymentDoneAlert.billNo}) — ₹{paymentDoneAlert.paidNow} ({paymentDoneAlert.method}) জমা হয়েছে।{' '}
-            {paymentDoneAlert.fullPaid ? 'সব টাকা পরিশোধ সম্পন্ন!' : `বাকি আছে: ₹${paymentDoneAlert.remaining}`}
-          </p>
-        </div>
-      )}
-
-      {/* Toast Notification */}
-      {incomingWorkActivity && (
-        <div className={`pop-in fixed bottom-5 right-5 z-[120] w-80 rounded-2xl border p-4 shadow-2xl ${cardBg}`}>
-          <div className="flex items-start justify-between gap-2">
-            <p className="text-xs font-bold text-violet-600">🔔 New Update</p>
-            <button type="button" onClick={() => setIncomingWorkActivity(null)} className="text-xs opacity-60">✕</button>
-          </div>
-          <p className="mt-1 text-xs leading-relaxed opacity-85">{describeWorkActivity(incomingWorkActivity)}</p>
-        </div>
-      )}
-
-      {pendingConfirmation && (
-        <ActionConfirmDialog
-          theme={theme}
-          title={pendingConfirmation.title}
-          message={pendingConfirmation.message}
-          acceptLabel={pendingConfirmation.acceptLabel}
-          danger={pendingConfirmation.danger}
-          onCancel={() => setPendingConfirmation(null)}
-          onAccept={() => { const fn = pendingConfirmation.action; setPendingConfirmation(null); fn(); }}
-        />
-      )}
-
-      <DisclaimerFooter theme={theme} />
-    </div>
-  );
 }
 
-/* ---------------- Skeleton loaders (#8) ---------------- */
-function AppLoadingShell() {
-  return (
-    <div className="min-h-screen bg-[#f8f9fc] p-4 sm:p-6" aria-busy="true" aria-label="Loading">
-      <div className="mx-auto max-w-6xl space-y-4">
-        <div className="h-14 animate-pulse rounded-xl bg-gray-200" />
-        <div className="grid grid-cols-3 gap-3">
-          {[0, 1, 2].map((i) => <div key={i} className="h-16 animate-pulse rounded-xl bg-gray-200" />)}
-        </div>
-        <div className="h-80 animate-pulse rounded-xl bg-gray-200" />
-      </div>
-    </div>
+app.post('/api/login', ah(async (req, res) => {
+  const identifier = normUserId(req.body.identifier ?? req.body.user_id ?? req.body.email ?? req.body.username);
+  const password = String(req.body.password ?? '');
+  const ip = clientIp(req);
+
+  const locked = await anyLocked([`acct:${identifier}`, `ip:${ip}`]);
+  if (locked) return sendTooMany(res, locked);
+
+  let user;
+  if (isValidUserId(identifier)) {
+    user = await dbGet('SELECT * FROM users WHERE LOWER(TRIM(user_id)) = ?', [identifier]);
+  } else if (isValidEmail(identifier)) {
+    user = await dbGet('SELECT * FROM users WHERE LOWER(TRIM(email)) = ?', [identifier]);
+  }
+
+  const acctKey = user ? `acct:${user.user_id}` : `acct:${identifier}`;
+  if (user && acctKey !== `acct:${identifier}`) {
+    const userLocked = await lockedForMs(acctKey);
+    if (userLocked) return sendTooMany(res, userLocked);
+  }
+
+  const passwordOk = await sec.verifyPassword(password, user ? user.password : DUMMY_HASH);
+
+  if (!user || !passwordOk) {
+    await recordFailure(acctKey, LIMITS.account);
+    await recordFailure(`ip:${ip}`, LIMITS.ip);
+    return res.status(401).json({ detail: 'Invalid Username / Email or Password' });
+  }
+
+  await clearFailures(acctKey);
+  await clearFailures(`acct:${identifier}`);
+
+  if (!user.password.startsWith('scrypt$')) {
+    await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
+      await sec.hashPassword(password),
+      user.user_id,
+    ]);
+  }
+
+  return finishLogin(req, res, user);
+}));
+
+app.post('/api/logout', requireAuth, ah(async (req, res) => {
+  await dbRun('DELETE FROM sessions WHERE token_hash = ?', [req.tokenHash]);
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+}));
+
+app.post('/api/logout-all', requireAuth, ah(async (req, res) => {
+  await revokeSessions(req.user.user_id);
+  clearSessionCookie(req, res);
+  res.json({ ok: true });
+}));
+
+app.get('/api/me', requireAuth, ah(async (req, res) => {
+  const row = await dbGet('SELECT user_id, role, name, email, phone, designation FROM users WHERE user_id = ?', [req.user.user_id]);
+  if (!row) return res.status(404).json({ detail: 'User not found' });
+  res.json({
+    user_id: row.user_id,
+    role: row.role,
+    name: row.name,
+    email: row.email || '',
+    phone: row.phone || '',
+    designation: row.designation || '',
+  });
+}));
+
+app.put('/api/me/profile', requireAuth, ah(async (req, res) => {
+  const name = String(req.body.name ?? '').trim();
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  const phone = String(req.body.phone ?? '').trim();
+  const designation = String(req.body.designation ?? '').trim();
+  const currentPassword = String(req.body.currentPassword ?? '');
+
+  if (!isValidName(name)) {
+    return res.status(400).json({ detail: 'Name must contain only letters and spaces (1–80 chars)' });
+  }
+  if (email && !isValidEmail(email)) {
+    return res.status(400).json({ detail: 'Enter a valid email address' });
+  }
+  if (!isValidOptionalPhone(phone)) {
+    return res.status(400).json({ detail: 'Phone must be 10 digits' });
+  }
+  if (!isValidDesignation(designation)) {
+    return res.status(400).json({ detail: 'Designation must be under 80 characters' });
+  }
+
+  const existing = await dbGet('SELECT * FROM users WHERE user_id = ?', [req.user.user_id]);
+  if (!existing) return res.status(404).json({ detail: 'User not found' });
+
+  if (email) {
+    const dupEmail = await dbGet('SELECT user_id FROM users WHERE LOWER(TRIM(email)) = ? AND user_id != ?', [email, req.user.user_id]);
+    if (dupEmail) {
+      return res.status(409).json({ detail: 'This email is already registered to another account' });
+    }
+  }
+
+  const emailChanged = email !== String(existing.email || '').trim().toLowerCase();
+  if (emailChanged) {
+    if (!currentPassword) {
+      return res.status(400).json({ detail: 'Current password is required to change your email address' });
+    }
+    const ok = await sec.verifyPassword(currentPassword, existing.password);
+    if (!ok) return res.status(401).json({ detail: 'Current password is incorrect' });
+  }
+
+  await dbRun(
+    'UPDATE users SET name = ?, email = ?, phone = ?, designation = ? WHERE user_id = ?',
+    [name, email, phone, designation, req.user.user_id]
   );
-}
+  await dbRun('UPDATE sessions SET name = ? WHERE user_id = ?', [name, req.user.user_id]);
 
-function BillRowsSkeleton({ rows = 6 }) {
-  const widths = ['w-24', 'w-32', 'w-20', 'w-28', 'w-16', 'w-24', 'w-20', 'w-12'];
-  return Array.from({ length: rows }).map((_, r) => (
-    <tr key={r} aria-hidden="true">
-      {widths.map((w, c) => (
-        <td key={c} className="px-4 py-3">
-          <div className={`h-3.5 animate-pulse rounded bg-gray-200 ${w}`} />
-        </td>
-      ))}
-    </tr>
-  ));
-}
+  res.json({
+    user_id: req.user.user_id,
+    role: existing.role,
+    name,
+    email,
+    phone,
+    designation,
+  });
+}));
 
-/* ---------------- Root App ---------------- */
-function App() {
-  const [viewMode, setViewMode] = useState(() =>
-    window.location.pathname === '/track' ? 'track' : 'app'
-  );
-  // undefined = still checking the cookie session, null = signed out, { user } = signed in.
-  const [session, setSession] = useState(undefined);
+app.put('/api/me/password', requireAuth, ah(async (req, res) => {
+  const currentPassword = String(req.body.currentPassword ?? '');
+  const newPassword = String(req.body.newPassword ?? '');
 
-  useEffect(() => {
-    localStorage.removeItem(TOKEN_KEY);
-    localStorage.removeItem(USER_KEY);
-    let cancelled = false;
-    (async () => {
-      for (let attempt = 1; attempt <= 3; attempt += 1) {
-        try {
-          const me = await api('/api/me');
-          if (!cancelled) setSession({ user: me });
-          return;
-        } catch (err) {
-          if (err.status === 401) break;
-          if (attempt < 3) await new Promise((resolve) => setTimeout(resolve, 2000 * attempt));
-        }
-      }
-      if (!cancelled) setSession(null);
-    })();
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    const onPopState = () => setViewMode(window.location.pathname === '/track' ? 'track' : 'app');
-    window.addEventListener('popstate', onPopState);
-    return () => window.removeEventListener('popstate', onPopState);
-  }, []);
-
-  const openTrackView = () => {
-    if (window.location.protocol !== 'file:') window.history.pushState({}, '', '/track');
-    setViewMode('track');
-  };
-
-  const openAppView = () => {
-    if (window.location.protocol !== 'file:') window.history.pushState({}, '', '/');
-    setViewMode('app');
-  };
-
-  const handleLogin = (data) => {
-    const user = {
-      user_id: data.user_id, role: data.role, name: data.name || data.user_id,
-      email: data.email || '', phone: data.phone || '', designation: data.designation || '',
-    };
-    setSession({ user });
-  };
-
-  const handleUpdateUser = (patch) => {
-    setSession((prev) => (prev ? { ...prev, user: { ...prev.user, ...patch } } : prev));
-  };
-
-  const handleRefreshToken = () => {};
-
-  const handleLogout = useCallback(() => {
-    api('/api/logout', { method: 'POST' }).catch(() => {});
-    setSession(null);
-  }, []);
-
-  if (viewMode === 'track') {
-    return <CustomerTrackScreen onGoLogin={openAppView} showLoginLink={true} />;
+  if (!currentPassword) {
+    return res.status(400).json({ detail: 'Current password is required' });
+  }
+  if (!isValidPassword(newPassword)) {
+    return res.status(400).json({ detail: `New password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
   }
 
-  if (session === undefined) return <AppLoadingShell />;
+  const user = await dbGet('SELECT * FROM users WHERE user_id = ?', [req.user.user_id]);
+  if (!user) return res.status(404).json({ detail: 'User not found' });
 
-  if (!session) {
-    return <LoginScreen onLogin={handleLogin} onOpenTrack={openTrackView} />;
+  const valid = await sec.verifyPassword(currentPassword, user.password);
+  if (!valid) return res.status(401).json({ detail: 'Current password is incorrect' });
+
+  await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
+    await sec.hashPassword(newPassword),
+    req.user.user_id,
+  ]);
+  await revokeSessions(req.user.user_id);
+  const token = await createSession(user);
+  setSessionCookie(req, res, token);
+  res.json({ message: 'Password changed successfully. All other devices have been signed out.' });
+}));
+
+const GENERIC_OTP_MESSAGE = 'If that account has an email on file, a 6-digit code has been sent.';
+const GENERIC_OTP_INVALID = 'Invalid or expired code.';
+
+app.post('/api/forgot-password/send', ah(async (req, res) => {
+  const identifier = normUserId(req.body.identifier ?? req.body.user_id);
+  if (!isValidLoginIdentifier(identifier)) {
+    return res.status(400).json({ detail: 'Enter a valid Username or Email address' });
   }
 
-  return (
-    <BillingDashboard
-      session={session}
-      onLogout={handleLogout}
-      onUpdateUser={handleUpdateUser}
-      onRefreshToken={handleRefreshToken}
-      onOpenTrack={openTrackView}
-    />
-  );
-}
+  const ipKey = `otp-send-ip:${clientIp(req)}`;
+  const ipLocked = await lockedForMs(ipKey);
+  if (ipLocked) return sendTooMany(res, ipLocked);
+  await recordFailure(ipKey, LIMITS.otpSendIp);
 
-class AppErrorBoundary extends React.Component {
-  constructor(props) {
-    super(props);
-    this.state = { error: null };
-  }
-  static getDerivedStateFromError(error) {
-    return { error };
-  }
-  render() {
-    if (this.state.error) {
-      return (
-        <div className="flex min-h-screen items-center justify-center bg-[#f8f9fc] p-6">
-          <div className="w-full max-w-md rounded-2xl border border-red-200 bg-white p-6 shadow-xl">
-            <h2 className="text-lg font-bold text-red-700">Something went wrong</h2>
-            <p className="mt-2 text-xs text-gray-600">{String(this.state.error.message || this.state.error)}</p>
-            <button
-              type="button"
-              onClick={() => {
-                api('/api/logout', { method: 'POST' }).catch(() => {}).finally(() => window.location.reload());
-              }}
-              className="mt-4 rounded-xl bg-violet-600 px-4 py-2 text-xs font-semibold text-white hover:bg-violet-700"
-            >
-              Reset Session & Reload
-            </button>
-          </div>
-        </div>
+  const user = isValidEmail(identifier)
+    ? await dbGet('SELECT user_id, name, email FROM users WHERE LOWER(TRIM(email)) = ?', [identifier])
+    : await dbGet('SELECT user_id, name, email FROM users WHERE LOWER(TRIM(user_id)) = ?', [identifier]);
+
+  if (user && isValidEmail(user.email || '')) {
+    const existing = await dbGet('SELECT created_at FROM otp_codes WHERE user_id = ?', [user.user_id]);
+    const cooldownOk = !existing || Date.now() - Number(existing.created_at) >= OTP_RESEND_COOLDOWN_MS;
+    const acctKey = `otp-send:${user.user_id}`;
+    const acctLocked = await lockedForMs(acctKey);
+
+    if (cooldownOk && acctLocked === 0) {
+      await recordFailure(acctKey, LIMITS.otpSend);
+      const otp = sec.generateOtp();
+      const now = Date.now();
+      await dbRun(
+        `INSERT INTO otp_codes (user_id, code_hash, expires_at, attempts, created_at) VALUES (?, ?, ?, 0, ?)
+         ON CONFLICT(user_id) DO UPDATE SET
+           code_hash = excluded.code_hash,
+           expires_at = excluded.expires_at,
+           attempts = 0,
+           created_at = excluded.created_at`,
+        [user.user_id, sec.hashOtp(APP_SECRET, user.user_id, otp), now + OTP_TTL_MS, now]
+      );
+      sendOtpEmail(user.email, user.name, otp).catch((err) =>
+        console.error('[OTP] email send failed:', err.message)
       );
     }
-    return this.props.children;
+  }
+
+  res.json({ message: GENERIC_OTP_MESSAGE });
+}));
+
+app.post('/api/forgot-password/reset', ah(async (req, res) => {
+  const identifier = normUserId(req.body.identifier ?? req.body.user_id);
+  const otp = String(req.body.otp ?? '').trim();
+  const password = String(req.body.password ?? '');
+  const ip = clientIp(req);
+
+  const locked = await anyLocked([`otp-verify:${identifier}`, `otp-verify-ip:${ip}`]);
+  if (locked) return sendTooMany(res, locked);
+
+  if (!isValidPassword(password)) {
+    return res.status(400).json({ detail: `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
+  }
+
+  const user = isValidEmail(identifier)
+    ? await dbGet('SELECT user_id FROM users WHERE LOWER(TRIM(email)) = ?', [identifier])
+    : isValidUserId(identifier)
+      ? await dbGet('SELECT user_id FROM users WHERE LOWER(TRIM(user_id)) = ?', [identifier])
+      : undefined;
+  const record = user ? await dbGet('SELECT * FROM otp_codes WHERE user_id = ?', [user.user_id]) : undefined;
+
+  const valid =
+    Boolean(user) &&
+    Boolean(record) &&
+    /^\d{6}$/.test(otp) &&
+    Number(record.expires_at) >= Date.now() &&
+    Number(record.attempts) < OTP_MAX_ATTEMPTS &&
+    sec.otpMatches(APP_SECRET, user.user_id, otp, record.code_hash);
+
+  if (!valid) {
+    if (user) {
+      await dbRun('UPDATE otp_codes SET attempts = attempts + 1 WHERE user_id = ?', [user.user_id]);
+      await recordFailure(`otp-verify:${user.user_id}`, LIMITS.otpVerify);
+    }
+    await recordFailure(`otp-verify-ip:${ip}`, LIMITS.otpVerifyIp);
+    return res.status(400).json({ detail: GENERIC_OTP_INVALID });
+  }
+
+  await dbRun('DELETE FROM otp_codes WHERE user_id = ?', [user.user_id]);
+  await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [
+    await sec.hashPassword(password),
+    user.user_id,
+  ]);
+  await revokeSessions(user.user_id);
+  await clearFailures(`otp-verify:${user.user_id}`);
+  await clearFailures(`acct:${user.user_id}`);
+  res.json({ message: 'Password reset successfully! You can now sign in.' });
+}));
+
+// --- Users ---
+app.get('/api/users', requireAuth, requireAdmin, ah(async (_req, res) => {
+  res.json(await dbAll('SELECT user_id, role, name, email, phone, designation, created_at FROM users ORDER BY created_at ASC'));
+}));
+
+app.get('/api/workers', requireAuth, ah(async (_req, res) => {
+  res.json(
+    await dbAll(
+      "SELECT user_id, name, role, designation FROM users WHERE role IN ('employee', 'admin', 'owner') ORDER BY name ASC, user_id ASC"
+    )
+  );
+}));
+
+app.post('/api/users', requireAuth, requireAdmin, ah(async (req, res) => {
+  const name = String(req.body.name ?? '').trim();
+  const role = req.body.role === 'admin' ? 'admin' : 'employee';
+  const password = String(req.body.password ?? '');
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  const phone = String(req.body.phone ?? '').trim();
+  const designation = String(req.body.designation ?? '').trim();
+
+  if (!isValidName(name)) return res.status(400).json({ detail: 'Name must contain only letters and spaces (1–80 chars)' });
+  if (!isValidPassword(password)) return res.status(400).json({ detail: `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
+  if (!isValidEmail(email)) return res.status(400).json({ detail: 'Valid email address is required' });
+  if (!isValidOptionalPhone(phone)) return res.status(400).json({ detail: 'Phone must be 10 digits' });
+  if (!isValidDesignation(designation)) return res.status(400).json({ detail: 'Designation must be under 80 characters' });
+
+  const dupEmail = await dbGet('SELECT user_id FROM users WHERE LOWER(TRIM(email)) = ?', [email]);
+  if (dupEmail) return res.status(409).json({ detail: 'This email is already assigned to another user' });
+
+  let userId = normUserId(req.body.user_id);
+  if (!userId) {
+    const baseLetters = name.toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const base = (baseLetters.length >= 2 ? baseLetters : `${baseLetters}user`).slice(0, 24);
+    const suffixes = ['', 'a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j', 'k', 'm', 'n', 'p', 'q', 'r', 's', 't', 'u', 'v', 'w', 'x', 'y', 'z'];
+    for (const suffix of suffixes) {
+      const candidate = `${base}${suffix}`;
+      if (!isValidUserId(candidate)) continue;
+      if (!(await dbGet('SELECT 1 FROM users WHERE user_id = ?', [candidate]))) {
+        userId = candidate;
+        break;
+      }
+    }
+    while (!userId) {
+      const randSuffix = Array.from(crypto.randomBytes(4), (b) => String.fromCharCode(97 + (b % 26))).join('');
+      const candidate = `${base.slice(0, 20)}${randSuffix}`;
+      if (isValidUserId(candidate) && !(await dbGet('SELECT 1 FROM users WHERE user_id = ?', [candidate]))) {
+        userId = candidate;
+      }
+    }
+  }
+
+  if (!isValidUserId(userId)) return res.status(400).json({ detail: 'Username must be 2–32 characters (letters, numbers, underscore)' });
+  if (await dbGet('SELECT 1 FROM users WHERE user_id = ?', [userId])) {
+    return res.status(409).json({ detail: 'Username already exists' });
+  }
+
+  const createdAt = new Date().toISOString();
+  await dbRun(
+    'INSERT INTO users (user_id, password, role, name, email, phone, designation, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    [userId, await sec.hashPassword(password), role, name, email, phone, designation, createdAt]
+  );
+  res.status(201).json({ user_id: userId, role, name, email, phone, designation, created_at: createdAt });
+}));
+
+app.put('/api/users/:id', requireAuth, requireAdmin, ah(async (req, res) => {
+  const id = normUserId(req.params.id);
+  const role = req.body.role;
+  if (role !== 'admin' && role !== 'employee') return res.status(400).json({ detail: 'Invalid role' });
+  if (id === req.user.user_id) return res.status(400).json({ detail: 'You cannot change your own role' });
+
+  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [id]);
+  if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (target.role === 'owner') return res.status(403).json({ detail: 'Owner role cannot be changed' });
+
+  await dbRun('UPDATE users SET role = ? WHERE user_id = ?', [role, id]);
+  await revokeSessions(id);
+  res.json({ ok: true });
+}));
+
+app.put('/api/users/:id/password', requireAuth, requireAdmin, ah(async (req, res) => {
+  const id = normUserId(req.params.id);
+  const password = String(req.body.password ?? '');
+  if (!isValidPassword(password)) return res.status(400).json({ detail: `Password must be ${MIN_PASSWORD}–${MAX_PASSWORD} characters` });
+
+  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [id]);
+  if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (target.role === 'owner' && req.user.role !== 'owner') {
+    return res.status(403).json({ detail: 'Only the owner can reset the owner password' });
+  }
+
+  await dbRun('UPDATE users SET password = ? WHERE user_id = ?', [await sec.hashPassword(password), id]);
+  if (id !== req.user.user_id) await revokeSessions(id);
+  res.json({ ok: true });
+}));
+
+app.put('/api/users/:id/email', requireAuth, requireAdmin, ah(async (req, res) => {
+  const id = normUserId(req.params.id);
+  const email = String(req.body.email ?? '').trim().toLowerCase();
+  if (!isValidEmail(email)) return res.status(400).json({ detail: 'Enter a valid email address' });
+
+  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [id]);
+  if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (target.role === 'owner' && req.user.role !== 'owner') {
+    return res.status(403).json({ detail: 'Only the owner can update the owner email' });
+  }
+
+  const dupEmail = await dbGet('SELECT user_id FROM users WHERE LOWER(TRIM(email)) = ? AND user_id != ?', [email, id]);
+  if (dupEmail) return res.status(409).json({ detail: 'This email is already assigned to another user' });
+
+  await dbRun('UPDATE users SET email = ? WHERE user_id = ?', [email, id]);
+  res.json({ ok: true });
+}));
+
+app.delete('/api/users/:id', requireAuth, requireAdmin, ah(async (req, res) => {
+  const id = normUserId(req.params.id);
+  if (id === req.user.user_id) return res.status(400).json({ detail: 'You cannot delete your own account' });
+  const target = await dbGet('SELECT user_id, role FROM users WHERE user_id = ?', [id]);
+  if (!target) return res.status(404).json({ detail: 'User not found' });
+  if (target.role === 'owner') return res.status(403).json({ detail: 'Owner account cannot be deleted' });
+  await dbRun('DELETE FROM users WHERE user_id = ?', [id]);
+  await revokeSessions(id);
+  res.json({ ok: true });
+}));
+
+// --- Idempotency ---
+async function runIdempotent(req, res, handler) {
+  const raw = req.headers['idempotency-key'];
+  if (raw === undefined) {
+    return handler((status, payload) => res.status(status).json(payload));
+  }
+  const key = String(raw).trim();
+  if (!IDEM_KEY_RE.test(key)) {
+    return res.status(400).json({ detail: 'Invalid Idempotency-Key header' });
+  }
+  const scope = req.user.user_id;
+  const claimed = await dbRun(
+    "INSERT OR IGNORE INTO idempotency_keys (user_id, idem_key, status, body, created_at) VALUES (?, ?, 0, '', ?)",
+    [scope, key, Date.now()]
+  );
+  if (Number(claimed.rowsAffected) === 0) {
+    const prev = await dbGet(
+      'SELECT status, body FROM idempotency_keys WHERE user_id = ? AND idem_key = ?',
+      [scope, key]
+    );
+    if (!prev || Number(prev.status) === 0) {
+      return res.status(409).json({ detail: 'This request is already being processed. Check the list before retrying.' });
+    }
+    return res.status(Number(prev.status)).json(JSON.parse(prev.body));
+  }
+
+  const reply = async (status, payload) => {
+    if (status >= 200 && status < 300) {
+      await dbRun(
+        'UPDATE idempotency_keys SET status = ?, body = ? WHERE user_id = ? AND idem_key = ?',
+        [status, JSON.stringify(payload), scope, key]
+      );
+    } else {
+      await dbRun('DELETE FROM idempotency_keys WHERE user_id = ? AND idem_key = ?', [scope, key]);
+    }
+    return res.status(status).json(payload);
+  };
+
+  try {
+    return await handler(reply);
+  } catch (err) {
+    await dbRun(
+      'DELETE FROM idempotency_keys WHERE user_id = ? AND idem_key = ? AND status = 0',
+      [scope, key]
+    ).catch(() => {});
+    throw err;
   }
 }
 
-const root = ReactDOM.createRoot(document.getElementById('root'));
-root.render(
-  <AppErrorBoundary>
-    <App />
-  </AppErrorBoundary>
-);
-</script>
-</body>
-</html>
+// --- Bills ---
+async function getNextBillNo() {
+  const row = await dbGet(
+    "SELECT MAX(CAST(billNo AS INTEGER)) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
+  );
+  const next = (Number(row?.max_no) || 0) + 1;
+  return String(next).padStart(4, '0');
+}
+
+function validateBill(body, { requireBillNo = false } = {}) {
+  const name = String(body.name ?? '').trim();
+  const phone = String(body.phone ?? '').trim();
+  const billNo = cleanBillNo(body.billNo);
+  const item = String(body.item ?? '').trim();
+  const deliveryDate = String(body.deliveryDate ?? body.delivery_date ?? '').trim();
+  const amount = Number(body.amount);
+  const down = Number(body.down);
+
+  if (!isValidName(name)) return { error: 'Name must contain only letters and spaces' };
+  if (!isValidPhone(phone)) return { error: 'Phone must be 10 digits' };
+  if (requireBillNo && !billNo) return { error: 'Bill No is required' };
+  if (!isValidItem(item)) return { error: 'Item must be under 200 characters' };
+  if (!isValidDeliveryDate(deliveryDate)) return { error: 'Delivery Date is required' };
+  if (!Number.isFinite(amount) || amount < 0 || amount > 100_000_000) return { error: 'Invalid total amount' };
+  if (!Number.isFinite(down) || down < 0 || down > amount) return { error: 'Invalid advance payment' };
+
+  return {
+    data: {
+      name,
+      phone: `91${phone}`,
+      billNo,
+      item,
+      delivery_date: deliveryDate,
+      measurements: serializeMeasurements(body.measurements),
+      amount,
+      down,
+      pending: Math.max(0, amount - down),
+    },
+  };
+}
+
+const STAGE_SQL = {
+  received: "work_completed_by = '' AND work_status != 'in_progress' AND assigned_to = ''",
+  in_progress: "work_completed_by = '' AND (work_status = 'in_progress' OR assigned_to != '')",
+  completed: "work_completed_by != ''",
+  due: 'pending > 0',
+};
+
+function clampInt(value, fallback, min, max) {
+  if (value === undefined || value === '') return fallback;
+  const n = Number(value);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(n)));
+}
+
+function parseBillFilters(query) {
+  return {
+    q: String(query.q ?? '').trim().slice(0, 100),
+    stage: Object.prototype.hasOwnProperty.call(STAGE_SQL, query.stage) ? query.stage : '',
+    item: String(query.item ?? '').trim().slice(0, 60),
+    worker: normUserId(query.worker ?? ''),
+  };
+}
+
+function billWhere(f) {
+  const clauses = [];
+  const args = [];
+  if (f.stage) clauses.push(`(${STAGE_SQL[f.stage]})`);
+  if (f.q) {
+    const like = `%${f.q.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`;
+    clauses.push(
+      "(LOWER(billNo) LIKE ? ESCAPE '!' OR LOWER(name) LIKE ? ESCAPE '!' OR LOWER(phone) LIKE ? ESCAPE '!' " +
+      "OR LOWER(item) LIKE ? ESCAPE '!' OR LOWER(tracking_code) LIKE ? ESCAPE '!')"
+    );
+    args.push(like, like, like, like, like);
+  }
+  if (f.item) {
+    clauses.push("LOWER(item) LIKE ? ESCAPE '!'");
+    args.push(`%${f.item.toLowerCase().replace(/[!%_]/g, (c) => `!${c}`)}%`);
+  }
+  if (f.worker) {
+    clauses.push('(work_completed_by = ? OR assigned_to = ?)');
+    args.push(f.worker, f.worker);
+  }
+  return { where: clauses.length ? `WHERE ${clauses.join(' AND ')}` : '', args };
+}
+
+const addDays = (ymd, days) => {
+  const [y, m, d] = ymd.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d + days)).toISOString().slice(0, 10);
+};
+
+app.get('/api/bills', requireAuth, ah(async (req, res) => {
+  const limit = clampInt(req.query.limit, DEFAULT_PAGE_SIZE, 1, MAX_PAGE_SIZE);
+  const offset = clampInt(req.query.offset, 0, 0, 1_000_000_000);
+  const { where, args } = billWhere(parseBillFilters(req.query));
+  const total = Number((await dbGet(`SELECT COUNT(*) AS n FROM bills ${where}`, args)).n);
+  const rows = await dbAll(
+    `SELECT * FROM bills ${where} ORDER BY id DESC LIMIT ? OFFSET ?`,
+    [...args, limit, offset]
+  );
+  res.set('X-Total-Count', String(total));
+  res.json(rows.map(toBillPayload));
+}));
+
+app.get('/api/bills/summary', requireAuth, ah(async (req, res) => {
+  const counts = await dbGet(
+    `SELECT COUNT(*) AS total,
+            COALESCE(SUM(CASE WHEN ${STAGE_SQL.received} THEN 1 ELSE 0 END), 0) AS received,
+            COALESCE(SUM(CASE WHEN ${STAGE_SQL.in_progress} THEN 1 ELSE 0 END), 0) AS in_progress,
+            COALESCE(SUM(CASE WHEN ${STAGE_SQL.completed} THEN 1 ELSE 0 END), 0) AS completed,
+            COALESCE(SUM(CASE WHEN ${STAGE_SQL.due} THEN 1 ELSE 0 END), 0) AS due
+     FROM bills`
+  );
+  const { where, args } = billWhere(parseBillFilters(req.query));
+  const filtered = await dbGet(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(amount), 0) AS amount, COALESCE(SUM(pending), 0) AS pending FROM bills ${where}`,
+    args
+  );
+  const maxNo = await dbGet(
+    "SELECT MAX(CAST(billNo AS INTEGER)) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
+  );
+  res.json({
+    max_bill_no: Number(maxNo.max_no) || 0,
+    counts: {
+      all: Number(counts.total),
+      received: Number(counts.received),
+      in_progress: Number(counts.in_progress),
+      completed: Number(counts.completed),
+      due: Number(counts.due),
+    },
+    filtered: {
+      count: Number(filtered.n),
+      amount: Number(filtered.amount),
+      pending: Number(filtered.pending),
+    },
+  });
+}));
+
+app.get('/api/bills/delivery-alerts', requireAuth, ah(async (req, res) => {
+  const today = String(req.query.today ?? '');
+  if (!isValidDeliveryDate(today)) return res.status(400).json({ detail: 'today must be a YYYY-MM-DD date' });
+  const reminderLimit = addDays(today, DELIVERY_ALERT_LOOKAHEAD_DAYS);
+  const rows = await dbAll(
+    `SELECT * FROM bills
+     WHERE delivery_date != '' AND delivery_alert_accepted != 1
+       AND ((delivery_remind_on != '' AND delivery_remind_on <= ?)
+            OR (delivery_remind_on = '' AND delivery_date <= ?))
+     ORDER BY delivery_date ASC, id ASC
+     LIMIT 20`,
+    [today, reminderLimit]
+  );
+  res.json(rows.map(toBillPayload));
+}));
+
+app.post('/api/bills', requireAuth, ah((req, res) =>
+  runIdempotent(req, res, async (reply) => {
+    const { error, data } = validateBill(req.body, { requireBillNo: false });
+    if (error) return reply(400, { detail: error });
+
+    // Only Owner can provide a custom Bill No; everyone else gets backend auto-generated Bill No
+    if (req.user.role !== 'owner' || !data.billNo) {
+      data.billNo = await getNextBillNo();
+    }
+
+    const now = new Date().toISOString();
+    const trackingCode = generateTrackingCode();
+    const info = await dbRun(
+      'INSERT INTO bills (name, phone, billNo, item, delivery_date, measurements, amount, down, pending, created_at, created_by, tracking_code) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      [data.name, data.phone, data.billNo, data.item, data.delivery_date, data.measurements, data.amount, data.down, data.pending, now, req.user.user_id, trackingCode]
+    );
+    const createdId = Number(info.lastInsertRowid);
+    await logWorkActivity({
+      billId: createdId,
+      billNo: data.billNo,
+      customerName: data.name,
+      eventType: 'bill_created',
+      actorId: req.user.user_id,
+      actorName: req.user.name,
+    });
+    return reply(201, {
+      id: createdId,
+      ...data,
+      measurements: parseMeasurements(data.measurements),
+      created_at: now,
+      created_by: req.user.user_id,
+      assigned_to: '',
+      assigned_to_name: '',
+      work_status: 'received',
+      work_completed_by: '',
+      work_completed_by_name: '',
+      work_completed_at: '',
+      work_change_requested_to: '',
+      work_change_requested_to_name: '',
+      work_change_requested_by: '',
+      work_change_requested_by_name: '',
+      work_change_requested_at: '',
+      tracking_code: trackingCode,
+      ready_whatsapp_sent: 0,
+    });
+  })
+));
+
+app.put('/api/bills/:id', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+
+  const { error, data } = validateBill(req.body, { requireBillNo: false });
+  if (error) return res.status(400).json({ detail: error });
+
+  const existing = await dbGet(
+    'SELECT id, billNo, delivery_date, delivery_alert_accepted, delivery_remind_on, tracking_code FROM bills WHERE id = ?',
+    [id]
+  );
+  if (!existing) return res.status(404).json({ detail: 'Bill not found' });
+
+  // Only Owner can edit Bill No; for everyone else keep the existing Bill No
+  const finalBillNo = req.user.role === 'owner' && data.billNo ? data.billNo : existing.billNo;
+  data.billNo = finalBillNo;
+
+  const dateChanged = (existing.delivery_date || '') !== data.delivery_date;
+  const alertAccepted = dateChanged ? 0 : Number(existing.delivery_alert_accepted || 0);
+  const remindOn = dateChanged ? '' : (existing.delivery_remind_on || '');
+  const trackingCode = existing.tracking_code || generateTrackingCode();
+
+  await dbRun(
+    'UPDATE bills SET name = ?, phone = ?, billNo = ?, item = ?, delivery_date = ?, delivery_alert_accepted = ?, delivery_remind_on = ?, measurements = ?, amount = ?, down = ?, pending = ?, tracking_code = ? WHERE id = ?',
+    [data.name, data.phone, finalBillNo, data.item, data.delivery_date, alertAccepted, remindOn, data.measurements, data.amount, data.down, data.pending, trackingCode, id]
+  );
+  await logWorkActivity({
+    billId: id,
+    billNo: finalBillNo,
+    customerName: data.name,
+    eventType: 'bill_updated',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+  });
+  const updated = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+  res.json(toBillPayload(updated));
+}));
+
+app.post('/api/bills/:id/delivery-alert/accept', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+  const existing = await dbGet('SELECT id, billNo, name FROM bills WHERE id = ?', [id]);
+  if (!existing) return res.status(404).json({ detail: 'Bill not found' });
+  await dbRun('UPDATE bills SET delivery_alert_accepted = 1 WHERE id = ?', [id]);
+  await logWorkActivity({
+    billId: id,
+    billNo: existing.billNo,
+    customerName: existing.name,
+    eventType: 'delivery_alert_accepted',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+  });
+  res.json({ ok: true });
+}));
+
+app.post('/api/bills/:id/delivery-alert/remind', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+  const remindOn = String(req.body.remindOn ?? req.body.delivery_remind_on ?? '').trim();
+  if (!isValidDeliveryDate(remindOn)) {
+    return res.status(400).json({ detail: 'Enter a valid reminder date in DD-MM-YY format' });
+  }
+  const existing = await dbGet('SELECT id, billNo, name FROM bills WHERE id = ?', [id]);
+  if (!existing) return res.status(404).json({ detail: 'Bill not found' });
+  await dbRun('UPDATE bills SET delivery_remind_on = ? WHERE id = ?', [remindOn, id]);
+  await logWorkActivity({
+    billId: id,
+    billNo: existing.billNo,
+    customerName: existing.name,
+    eventType: 'delivery_alert_remind_later',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+    targetWorkerName: remindOn,
+  });
+  res.json({ ok: true, delivery_remind_on: remindOn });
+}));
+
+app.put('/api/bills/:id/work-status', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+
+  const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+  if (!bill) return res.status(404).json({ detail: 'Bill not found' });
+
+  const requestedStatus = String(req.body.status ?? '').trim();
+  if (!['received', 'in_progress'].includes(requestedStatus)) {
+    return res.status(400).json({ detail: 'Invalid work status' });
+  }
+
+  const isPrivileged = req.user.role === 'admin' || req.user.role === 'owner';
+  const requestedWorkerId = normUserId(req.body.workerId ?? req.body.worker_id ?? req.body.assigned_to);
+
+  if (requestedStatus === 'received') {
+    if (!isPrivileged && bill.assigned_to && bill.assigned_to !== req.user.user_id) {
+      return res.status(403).json({ detail: 'Only the assigned worker or admin can reset this status' });
+    }
+    await dbRun(
+      `UPDATE bills SET
+         work_status = 'received',
+         assigned_to = '',
+         assigned_to_name = '',
+         work_completed_by = '',
+         work_completed_by_name = '',
+         work_completed_at = '',
+         ready_whatsapp_sent = 0
+       WHERE id = ?`,
+      [id]
+    );
+    await logWorkActivity({
+      billId: id,
+      billNo: bill.billNo,
+      customerName: bill.name,
+      eventType: 'work_status_updated',
+      actorId: req.user.user_id,
+      actorName: req.user.name,
+      targetWorkerName: 'Order Received',
+    });
+    const updated = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+    return res.json(toBillPayload(updated));
+  }
+
+  const targetWorkerId = isPrivileged && requestedWorkerId ? requestedWorkerId : req.user.user_id;
+  const worker = await dbGet(
+    "SELECT user_id, name, role FROM users WHERE user_id = ? AND role IN ('employee', 'admin', 'owner')",
+    [targetWorkerId]
+  );
+  if (!worker) return res.status(400).json({ detail: 'Select a valid worker' });
+  if (worker.role === 'owner' && req.user.role !== 'owner') {
+    return res.status(403).json({ detail: 'Only the owner can assign work to the owner' });
+  }
+  if (!isPrivileged && bill.assigned_to && bill.assigned_to !== req.user.user_id) {
+    return res.status(403).json({ detail: `Already in progress by ${bill.assigned_to_name || bill.assigned_to}` });
+  }
+
+  await dbRun(
+    `UPDATE bills SET
+       work_status = 'in_progress',
+       assigned_to = ?,
+       assigned_to_name = ?,
+       work_completed_by = '',
+       work_completed_by_name = '',
+       work_completed_at = '',
+       ready_whatsapp_sent = 0
+     WHERE id = ?`,
+    [worker.user_id, worker.name, id]
+  );
+
+  await logWorkActivity({
+    billId: id,
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: 'work_status_updated',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+    targetWorkerId: worker.user_id,
+    targetWorkerName: `In Progress (${worker.name})`,
+  });
+
+  const updated = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+  res.json(toBillPayload(updated));
+}));
+
+app.post('/api/bills/:id/work-complete', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+
+  const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+  if (!bill) return res.status(404).json({ detail: 'Bill not found' });
+
+  if (!bill.assigned_to) {
+    return res.status(400).json({ detail: 'Assign this job before marking it complete' });
+  }
+  const assignedWorker = await dbGet('SELECT user_id, name, role FROM users WHERE user_id = ?', [bill.assigned_to]);
+  if (!assignedWorker) {
+    return res.status(400).json({ detail: 'Assigned user no longer exists; reassign this job first' });
+  }
+  if (assignedWorker.role === 'owner' && req.user.role !== 'owner') {
+    return res.status(403).json({ detail: 'Only the owner can complete a job assigned to the owner' });
+  }
+  const isPrivileged = req.user.role === 'admin' || req.user.role === 'owner';
+  if (!isPrivileged && bill.assigned_to !== req.user.user_id) {
+    return res.status(403).json({ detail: 'Only the assigned employee can complete this job' });
+  }
+
+  const completedAt = bill.work_completed_at || new Date().toISOString();
+  await dbRun(
+    `UPDATE bills
+     SET work_status = 'completed',
+         work_completed_by = ?,
+         work_completed_by_name = ?,
+         work_completed_at = ?,
+         work_change_requested_to = '',
+         work_change_requested_to_name = '',
+         work_change_requested_by = '',
+         work_change_requested_by_name = '',
+         work_change_requested_at = ''
+     WHERE id = ?`,
+    [assignedWorker.user_id, assignedWorker.name, completedAt, id]
+  );
+
+  await logWorkActivity({
+    billId: id,
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: 'work_completed',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+    targetWorkerId: assignedWorker.user_id,
+    targetWorkerName: assignedWorker.name,
+  });
+
+  res.json({
+    work_status: 'completed',
+    work_completed_by: assignedWorker.user_id,
+    work_completed_by_name: assignedWorker.name,
+    work_completed_at: completedAt,
+    work_change_requested_to: '',
+    work_change_requested_to_name: '',
+    work_change_requested_by: '',
+    work_change_requested_by_name: '',
+    work_change_requested_at: '',
+  });
+}));
+
+app.post('/api/bills/:id/ready-whatsapp-sent', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+
+  const bill = await dbGet('SELECT id, billNo, name FROM bills WHERE id = ?', [id]);
+  if (!bill) return res.status(404).json({ detail: 'Bill not found' });
+
+  await dbRun('UPDATE bills SET ready_whatsapp_sent = 1 WHERE id = ?', [id]);
+  await logWorkActivity({
+    billId: id,
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: 'ready_whatsapp_sent',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+  });
+  res.json({ ok: true, ready_whatsapp_sent: 1 });
+}));
+
+app.post('/api/bills/:id/record-payment', requireAuth, ah((req, res) =>
+  runIdempotent(req, res, async (reply) => {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) return reply(400, { detail: 'Invalid bill id' });
+
+    const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+    if (!bill) return reply(404, { detail: 'Bill not found' });
+
+    const amount = Number(bill.amount) || 0;
+    const currentDown = Number(bill.down) || 0;
+    const currentPending = Math.max(0, amount - currentDown);
+    if (currentPending <= 0) return reply(400, { detail: 'This bill is already fully paid.' });
+
+    const payAmount = Number(req.body.payAmount);
+    if (!Number.isFinite(payAmount) || payAmount <= 0 || payAmount > currentPending + 0.001) {
+      return reply(400, { detail: `Enter a valid amount between ₹1 and ₹${currentPending}.` });
+    }
+
+    const method = String(req.body.method ?? 'UPI').trim().slice(0, 32) || 'UPI';
+    const paymentRef = String(req.body.paymentRef ?? '').trim().slice(0, 64);
+    const newDown = Math.min(amount, Math.round((currentDown + payAmount) * 100) / 100);
+    const newPending = Math.max(0, Math.round((amount - newDown) * 100) / 100);
+    const nowIso = new Date().toISOString();
+
+    const upd = await dbRun(
+      `UPDATE bills
+       SET down = ?, pending = ?, last_payment_method = ?, last_payment_ref = ?, last_payment_at = ?
+       WHERE id = ? AND down = ?`,
+      [newDown, newPending, method, paymentRef, nowIso, id, currentDown]
+    );
+    if (Number(upd.rowsAffected) === 0) {
+      return reply(409, { detail: 'This bill was just updated by someone else. Reload and try again.' });
+    }
+
+    await logWorkActivity({
+      billId: id,
+      billNo: bill.billNo,
+      customerName: bill.name,
+      eventType: 'payment_recorded',
+      actorId: req.user.user_id,
+      actorName: req.user.name,
+      targetWorkerId: '',
+      targetWorkerName: `₹${payAmount} (${method})${newPending === 0 ? ' — FULL PAID' : ''}`,
+    });
+
+    const updated = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+    return reply(200, toBillPayload(updated));
+  })
+));
+
+app.put('/api/bills/:id/work-complete', requireAuth, requireAdmin, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+
+  const workerId = normUserId(req.body.workerId ?? req.body.worker_id);
+  if (!isValidUserId(workerId)) return res.status(400).json({ detail: 'Select a valid worker' });
+
+  const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+  if (!bill) return res.status(404).json({ detail: 'Bill not found' });
+
+  if (bill.assigned_to) {
+    const currentWorker = await dbGet('SELECT role FROM users WHERE user_id = ?', [bill.assigned_to]);
+    if (currentWorker?.role === 'owner' && req.user.role !== 'owner') {
+      return res.status(403).json({ detail: 'Only the owner can reassign a job assigned to the owner' });
+    }
+  }
+
+  const worker = await dbGet(
+    "SELECT user_id, name, role FROM users WHERE user_id = ? AND role IN ('employee', 'admin', 'owner')",
+    [workerId]
+  );
+  if (!worker) return res.status(400).json({ detail: 'Select a valid worker' });
+  if (worker.role === 'owner' && req.user.role !== 'owner') {
+    return res.status(403).json({ detail: 'Only the owner can assign work to the owner' });
+  }
+
+  const isCompleted = Boolean(bill.work_completed_by);
+  const completedBy = isCompleted ? worker.user_id : '';
+  const completedByName = isCompleted ? worker.name : '';
+  const completedAt = isCompleted ? (bill.work_completed_at || new Date().toISOString()) : '';
+  const nextWorkStatus = isCompleted ? 'completed' : 'in_progress';
+
+  await dbRun(
+    `UPDATE bills
+     SET assigned_to = ?,
+         assigned_to_name = ?,
+         work_status = ?,
+         work_completed_by = ?,
+         work_completed_by_name = ?,
+         work_completed_at = ?,
+         work_change_requested_to = '',
+         work_change_requested_to_name = '',
+         work_change_requested_by = '',
+         work_change_requested_by_name = '',
+         work_change_requested_at = ''
+     WHERE id = ?`,
+    [worker.user_id, worker.name, nextWorkStatus, completedBy, completedByName, completedAt, id]
+  );
+
+  await logWorkActivity({
+    billId: id,
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: 'work_assigned',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+    targetWorkerId: worker.user_id,
+    targetWorkerName: worker.name,
+  });
+
+  res.json({
+    assigned_to: worker.user_id,
+    assigned_to_name: worker.name,
+    work_status: nextWorkStatus,
+    work_completed_by: completedBy,
+    work_completed_by_name: completedByName,
+    work_completed_at: completedAt,
+    work_change_requested_to: '',
+    work_change_requested_to_name: '',
+    work_change_requested_by: '',
+    work_change_requested_by_name: '',
+    work_change_requested_at: '',
+  });
+}));
+
+app.post('/api/bills/:id/work-change-request', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+
+  const workerId = normUserId(req.body.workerId ?? req.body.worker_id);
+  if (!isValidUserId(workerId)) return res.status(400).json({ detail: 'Select a valid employee' });
+
+  const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+  if (!bill) return res.status(404).json({ detail: 'Bill not found' });
+
+  const currentWorkerId = bill.assigned_to || bill.work_completed_by;
+  if (!currentWorkerId) return res.status(400).json({ detail: 'This job has not been assigned yet' });
+  if (currentWorkerId !== req.user.user_id) {
+    return res.status(403).json({ detail: 'Only the assigned employee can request a change' });
+  }
+  if (workerId === currentWorkerId) {
+    return res.status(400).json({ detail: 'Select a different employee' });
+  }
+
+  const target = await dbGet(
+    "SELECT user_id, name, role FROM users WHERE user_id = ? AND role IN ('employee', 'admin', 'owner')",
+    [workerId]
+  );
+  if (!target) return res.status(400).json({ detail: 'Selected user was not found' });
+  if (target.role === 'owner') {
+    return res.status(403).json({ detail: 'Owner cannot be selected for job transfer' });
+  }
+
+  const now = new Date().toISOString();
+  await dbRun(
+    `UPDATE bills
+     SET work_change_requested_to = ?,
+         work_change_requested_to_name = ?,
+         work_change_requested_by = ?,
+         work_change_requested_by_name = ?,
+         work_change_requested_at = ?
+     WHERE id = ?`,
+    [target.user_id, target.name, req.user.user_id, req.user.name, now, id]
+  );
+
+  await logWorkActivity({
+    billId: id,
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: 'work_change_requested',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+    targetWorkerId: target.user_id,
+    targetWorkerName: target.name,
+  });
+
+  res.json({
+    work_change_requested_to: target.user_id,
+    work_change_requested_to_name: target.name,
+    work_change_requested_by: req.user.user_id,
+    work_change_requested_by_name: req.user.name,
+    work_change_requested_at: now,
+  });
+}));
+
+app.get('/api/work-change-requests', requireAuth, ah(async (req, res) => {
+  const rows = await dbAll(
+    `SELECT id AS bill_id, billNo, name AS customer_name, item,
+            assigned_to, assigned_to_name,
+            work_completed_by, work_completed_by_name,
+            work_change_requested_by, work_change_requested_by_name, work_change_requested_at
+     FROM bills
+     WHERE work_change_requested_to = ?
+     ORDER BY work_change_requested_at ASC, id ASC`,
+    [req.user.user_id]
+  );
+  res.json(
+    rows.map((r) => ({
+      bill_id: Number(r.bill_id),
+      billNo: r.billNo,
+      customer_name: r.customer_name,
+      item: r.item || '',
+      assigned_to: r.assigned_to || '',
+      assigned_to_name: r.assigned_to_name || '',
+      work_completed_by: r.work_completed_by || '',
+      work_completed_by_name: r.work_completed_by_name || '',
+      requester_id: r.work_change_requested_by,
+      requester_name: r.work_change_requested_by_name,
+      requested_at: r.work_change_requested_at,
+    }))
+  );
+}));
+
+app.post('/api/bills/:id/work-change-response', requireAuth, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+
+  const accept = Boolean(req.body.accept);
+  const bill = await dbGet('SELECT * FROM bills WHERE id = ?', [id]);
+  if (!bill) return res.status(404).json({ detail: 'Bill not found' });
+  if (bill.work_change_requested_to !== req.user.user_id) {
+    return res.status(403).json({ detail: 'No pending change request for your account on this job' });
+  }
+
+  const requesterId = bill.work_change_requested_by;
+  const requesterName = bill.work_change_requested_by_name;
+  const isCompleted = Boolean(bill.work_completed_by);
+  const nextAssignedTo = accept ? req.user.user_id : (bill.assigned_to || bill.work_completed_by);
+  const nextAssignedToName = accept ? req.user.name : (bill.assigned_to_name || bill.work_completed_by_name);
+  const nextCompletedBy = isCompleted ? (accept ? req.user.user_id : bill.work_completed_by) : '';
+  const nextCompletedByName = isCompleted ? (accept ? req.user.name : bill.work_completed_by_name) : '';
+  const nextCompletedAt = isCompleted ? (accept ? new Date().toISOString() : bill.work_completed_at) : '';
+  const nextWorkStatus = isCompleted ? 'completed' : 'in_progress';
+
+  await dbRun(
+    `UPDATE bills
+     SET assigned_to = ?,
+         assigned_to_name = ?,
+         work_status = ?,
+         work_completed_by = ?,
+         work_completed_by_name = ?,
+         work_completed_at = ?,
+         work_change_requested_to = '',
+         work_change_requested_to_name = '',
+         work_change_requested_by = '',
+         work_change_requested_by_name = '',
+         work_change_requested_at = ''
+     WHERE id = ?`,
+    [nextAssignedTo, nextAssignedToName, nextWorkStatus, nextCompletedBy, nextCompletedByName, nextCompletedAt, id]
+  );
+
+  await logWorkActivity({
+    billId: id,
+    billNo: bill.billNo,
+    customerName: bill.name,
+    eventType: accept ? 'work_change_accepted' : 'work_change_rejected',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+    targetWorkerId: requesterId,
+    targetWorkerName: requesterName,
+  });
+
+  res.json({
+    assigned_to: nextAssignedTo,
+    assigned_to_name: nextAssignedToName,
+    work_status: nextWorkStatus,
+    work_completed_by: nextCompletedBy,
+    work_completed_by_name: nextCompletedByName,
+    work_completed_at: nextCompletedAt,
+    work_change_requested_to: '',
+    work_change_requested_to_name: '',
+    work_change_requested_by: '',
+    work_change_requested_by_name: '',
+    work_change_requested_at: '',
+  });
+}));
+
+app.get('/api/work-activity', requireAuth, ah(async (_req, res) => {
+  const cutoff = new Date(Date.now() - 24 * HOUR).toISOString();
+  const rows = await dbAll(
+    `SELECT id, bill_id, bill_no, customer_name, event_type, actor_id, actor_name,
+            target_worker_id, target_worker_name, created_at
+     FROM work_activity
+     WHERE created_at >= ?
+     ORDER BY created_at DESC, id DESC
+     LIMIT 100`,
+    [cutoff]
+  );
+  res.json(
+    rows.map((r) => ({
+      id: Number(r.id),
+      bill_id: Number(r.bill_id),
+      bill_no: r.bill_no || '',
+      customer_name: r.customer_name || '',
+      event_type: r.event_type,
+      actor_id: r.actor_id,
+      actor_name: r.actor_name,
+      target_worker_id: r.target_worker_id || '',
+      target_worker_name: r.target_worker_name || '',
+      created_at: r.created_at,
+    }))
+  );
+}));
+
+app.get('/api/work-stats', requireAuth, requireAdmin, ah(async (_req, res) => {
+  const rows = await dbAll(
+    `SELECT b.work_completed_by AS worker_id,
+            b.work_completed_by_name AS worker_name,
+            COALESCE(u.role, 'employee') AS worker_role,
+            b.work_completed_at
+     FROM bills b
+     LEFT JOIN users u ON u.user_id = b.work_completed_by
+     WHERE b.work_completed_by != ''
+     ORDER BY b.work_completed_at DESC`
+  );
+
+  const grouped = new Map();
+  for (const r of rows) {
+    const workDate = getWorkDate(r.work_completed_at);
+    const key = `${workDate}|${r.worker_id}`;
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.job_count += 1;
+      if (!existing.worker_name && r.worker_name) existing.worker_name = r.worker_name;
+    } else {
+      grouped.set(key, {
+        work_date: workDate,
+        worker_id: r.worker_id,
+        worker_name: r.worker_name || r.worker_id,
+        worker_role: r.worker_role,
+        job_count: 1,
+      });
+    }
+  }
+
+  const stats = Array.from(grouped.values()).sort((a, b) =>
+    b.work_date.localeCompare(a.work_date) || b.job_count - a.job_count || a.worker_name.localeCompare(b.worker_name)
+  );
+  res.json(stats);
+}));
+
+// Only owner can delete bills
+app.delete('/api/bills/:id', requireAuth, requireOwner, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
+  const existing = await dbGet('SELECT id, billNo, name FROM bills WHERE id = ?', [id]);
+  if (!existing) return res.status(404).json({ detail: 'Bill not found' });
+  await dbRun('DELETE FROM bills WHERE id = ?', [id]);
+  await logWorkActivity({
+    billId: id,
+    billNo: existing.billNo,
+    customerName: existing.name,
+    eventType: 'bill_deleted',
+    actorId: req.user.user_id,
+    actorName: req.user.name,
+  });
+  res.json({ ok: true });
+}));
+
+app.get('/api/health', ah(async (_req, res) => {
+  await dbGet('SELECT 1');
+  res.json({ status: 'ok', mailConfigured: MAIL_ENABLED, razorpayConfigured: RAZORPAY_ENABLED });
+}));
+
+const indexHtml = path.join(__dirname, 'index.html');
+app.get(['/', '/index.html', '/track'], (_req, res) => res.sendFile(indexHtml));
+app.get('*', (req, res, next) => {
+  if (req.path.startsWith('/api/')) return next();
+  res.sendFile(indexHtml);
+});
+
+app.use((err, _req, res, _next) => {
+  console.error('[ERROR]', err);
+  if (!res.headersSent) res.status(500).json({ detail: 'Internal server error' });
+});
+
+async function start() {
+  await initDb();
+  await seedAdmin();
+  await promoteInitialOwner();
+  await purgeExpired();
+  setInterval(() => purgeExpired().catch((e) => console.error('[PURGE]', e.message)), 10 * MINUTE).unref();
+  app.listen(PORT, () => console.log(`Server running on http://localhost:${PORT}`));
+}
+
+start().catch((err) => {
+  console.error('FATAL: startup failed', err);
+  process.exit(1);
+});
+
+module.exports = app;
