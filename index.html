@@ -452,6 +452,14 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
           contact: order.phone || '',
         },
         theme: { color: '#7c3aed' },
+        method: {
+          upi: true,
+          card: false,
+          netbanking: false,
+          wallet: false,
+          emi: false,
+          paylater: false,
+        },
         handler: async (response) => {
           try {
             const verified = await api('/api/public/razorpay/verify', {
@@ -715,10 +723,10 @@ function CustomerTrackScreen({ onGoLogin, showLoginLink = true }) {
                         disabled={razorpayBusy}
                         className="w-full rounded-xl bg-violet-600 px-4 py-3 text-sm font-bold text-white shadow-sm hover:bg-violet-700 disabled:opacity-60"
                       >
-                        {razorpayBusy ? 'Opening Razorpay…' : `⚡ Pay ₹${result.pending} Online (Razorpay)`}
+                        {razorpayBusy ? 'Opening Razorpay…' : `⚡ Pay ₹${result.pending} via UPI (Razorpay)`}
                       </button>
                       <p className="mt-2 text-[11px] text-gray-500">
-                        UPI (QR / Apps), Cards, NetBanking &amp; Wallets · Instant automatic confirmation
+                        Pay via UPI (QR / GPay / PhonePe / Paytm) · Instant automatic confirmation
                       </p>
                     </div>
                   ) : (
@@ -1641,7 +1649,7 @@ function SettingsView({
             <div className="space-y-4">
               <div>
                 <h3 className="text-sm font-semibold">Customer Tracking Portal</h3>
-                <p className="mt-1 text-xs opacity-65">Share this link with customers so they can view bill status and pay online via Razorpay.</p>
+                <p className="mt-1 text-xs opacity-65">Share this link with customers so they can view bill status and pay online via Razorpay UPI.</p>
                 <div className="mt-2.5 flex items-center gap-2">
                   <input type="text" readOnly value={trackPortalUrl} className="ref-input font-mono text-xs" />
                   <button
@@ -2067,13 +2075,8 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     setSelectedItemOptions([]);
     setShowItemOptions(false);
     setShowMeasurementOptions(false);
-    const loadedMax = bills.reduce((highest, bill) => {
-      const bn = String(bill.billNo).trim();
-      return /^\d+$/.test(bn) ? Math.max(highest, Number(bn)) : highest;
-    }, 0);
-    const nextBillNumber = Math.max(summary?.max_bill_no ?? 0, loadedMax) + 1;
     setFormData({
-      name: '', phone: '', billNo: String(nextBillNumber).padStart(4, '0'), item: '', deliveryDate: '',
+      name: '', phone: '', billNo: '', item: '', deliveryDate: '',
       measurements: Object.fromEntries(MEASUREMENT_FIELDS.map((field) => [field, ''])),
       amount: '', down: '',
     });
@@ -2106,8 +2109,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     setFormError('');
     if (!validateName(formData.name)) return setFormError('Name must contain only letters and spaces');
     if (!validatePhone(formData.phone)) return setFormError('Phone must be 10 digits (India only)');
-    const billNo = formData.billNo.trim();
-    if (!billNo) return setFormError('Bill No is required');
+    const billNo = isOwner ? formData.billNo.trim() : '';
     const deliveryDate = parseDeliveryDateInput(formData.deliveryDate);
     if (!deliveryDate) return setFormError('Enter a valid delivery date in DD-MM-YY format.');
 
@@ -2120,7 +2122,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
     };
     requestConfirmation(
       editingId ? 'Update this bill?' : 'Create this bill?',
-      `${formData.name} · Bill #${billNo} will be ${editingId ? 'updated' : 'created'}.`,
+      `${formData.name} · Bill #${billNo || 'Auto'} will be ${editingId ? 'updated' : 'created'}.`,
       async () => {
         const sig = JSON.stringify(payload);
         if (!editingId && (!billCreateKeyRef.current || billCreateKeyRef.current.sig !== sig)) {
@@ -2239,6 +2241,14 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
           contact: order.phone || bill.phone || '',
         },
         theme: { color: '#7c3aed' },
+        method: {
+          upi: true,
+          card: false,
+          netbanking: false,
+          wallet: false,
+          emi: false,
+          paylater: false,
+        },
         handler: async (response) => {
           try {
             const verified = await api('/api/public/razorpay/verify', {
@@ -2256,7 +2266,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
             const patch = {
               down: verified.down,
               pending: verified.pending,
-              last_payment_method: verified.last_payment_method || 'Razorpay',
+              last_payment_method: verified.last_payment_method || 'Razorpay UPI',
               last_payment_ref: verified.last_payment_ref || response.razorpay_payment_id,
               last_payment_at: verified.last_payment_at || new Date().toISOString(),
             };
@@ -3191,8 +3201,18 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
                   </div>
                 </div>
                 <div>
-                  <label className="mb-1 block text-xs font-semibold">Bill Number*</label>
-                  <input type="text" required maxLength={50} value={formData.billNo} onChange={(e) => setFormData({ ...formData, billNo: e.target.value })} className="ref-input" />
+                  <label className="mb-1 block text-xs font-semibold">
+                    Bill Number {isOwner ? '(Optional — Auto if blank)' : '(Auto-generated)'}
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={50}
+                    disabled={!isOwner}
+                    placeholder={isOwner ? 'Blank rakhle auto-generate hobe' : 'Backend theke auto-generate hobe'}
+                    value={formData.billNo}
+                    onChange={(e) => setFormData({ ...formData, billNo: e.target.value })}
+                    className={`ref-input ${!isOwner ? 'cursor-not-allowed opacity-60' : ''}`}
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-semibold">Delivery Date (DD-MM-YY)*</label>
@@ -3464,7 +3484,7 @@ function BillingDashboard({ session, onLogout, onUpdateUser, onRefreshToken, onO
 
               {payMethodInput === 'UPI' && (
                 <p className="rounded-xl border border-violet-200/70 bg-violet-50/70 px-3 py-2 text-[11px] text-violet-800 dark:border-violet-800/50 dark:bg-violet-950/30 dark:text-violet-200">
-                  <strong>Generate QR</strong> click korle Razorpay QR khulbe (₹{paymentBill.pending}) — customer scan kore pay korlei auto Paid hoye jabe. Ar direct pay hoye gele <strong>Done</strong> click korun.
+                  <strong>Generate QR</strong> click korle Razorpay UPI QR khulbe (₹{paymentBill.pending}) — customer scan kore pay korlei auto Paid hoye jabe. Ar direct pay hoye gele <strong>Done</strong> click korun.
                 </p>
               )}
 
