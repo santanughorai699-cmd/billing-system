@@ -777,7 +777,6 @@ app.post('/api/public/razorpay/create-order', ah(async (req, res) => {
     const pendingNow = Math.max(0, Number(bill.pending) || 0);
     if (pendingNow <= 0) return res.status(400).json({ detail: 'This bill is already fully paid.' });
 
-    // Optional partial amount support; defaults to full pending due
     const requestedAmt = req.body.payAmount !== undefined ? Number(req.body.payAmount) : pendingNow;
     const chargeAmt = Number.isFinite(requestedAmt) && requestedAmt > 0 && requestedAmt <= pendingNow + 0.001
       ? requestedAmt
@@ -854,13 +853,11 @@ app.post('/api/public/razorpay/verify', ah(async (req, res) => {
     return res.status(400).json({ detail: 'Payment signature verification failed.' });
   }
 
-  // Idempotent: if this payment ID was already recorded on this bill, return current state
   if (bill.last_payment_ref === paymentId) {
     await clearFailures(ipKey);
     return res.json(toPublicTrackPayload(bill));
   }
 
-  // Fetch order from Razorpay to verify bill binding and exact paid amount
   const rzpOrder = await rzp.orders.fetch(orderId);
   const orderBillId = String(rzpOrder?.notes?.bill_id || '');
   const orderBillNo = String(rzpOrder?.notes?.bill_no || rzpOrder?.notes?.billNo || '');
@@ -1349,7 +1346,15 @@ async function runIdempotent(req, res, handler) {
 }
 
 // --- Bills ---
-function validateBill(body) {
+async function getNextBillNo() {
+  const row = await dbGet(
+    "SELECT MAX(CAST(billNo AS INTEGER)) AS max_no FROM bills WHERE billNo GLOB '[0-9]*' AND billNo NOT GLOB '*[^0-9]*'"
+  );
+  const next = (Number(row?.max_no) || 0) + 1;
+  return String(next).padStart(4, '0');
+}
+
+function validateBill(body, { requireBillNo = false } = {}) {
   const name = String(body.name ?? '').trim();
   const phone = String(body.phone ?? '').trim();
   const billNo = cleanBillNo(body.billNo);
@@ -1360,7 +1365,7 @@ function validateBill(body) {
 
   if (!isValidName(name)) return { error: 'Name must contain only letters and spaces' };
   if (!isValidPhone(phone)) return { error: 'Phone must be 10 digits' };
-  if (!billNo) return { error: 'Bill No is required' };
+  if (requireBillNo && !billNo) return { error: 'Bill No is required' };
   if (!isValidItem(item)) return { error: 'Item must be under 200 characters' };
   if (!isValidDeliveryDate(deliveryDate)) return { error: 'Delivery Date is required' };
   if (!Number.isFinite(amount) || amount < 0 || amount > 100_000_000) return { error: 'Invalid total amount' };
@@ -1497,8 +1502,13 @@ app.get('/api/bills/delivery-alerts', requireAuth, ah(async (req, res) => {
 
 app.post('/api/bills', requireAuth, ah((req, res) =>
   runIdempotent(req, res, async (reply) => {
-    const { error, data } = validateBill(req.body);
+    const { error, data } = validateBill(req.body, { requireBillNo: false });
     if (error) return reply(400, { detail: error });
+
+    // Only Owner can provide a custom Bill No; everyone else gets backend auto-generated Bill No
+    if (req.user.role !== 'owner' || !data.billNo) {
+      data.billNo = await getNextBillNo();
+    }
 
     const now = new Date().toISOString();
     const trackingCode = generateTrackingCode();
@@ -1542,11 +1552,18 @@ app.put('/api/bills/:id', requireAuth, ah(async (req, res) => {
   const id = Number(req.params.id);
   if (!Number.isInteger(id) || id <= 0) return res.status(400).json({ detail: 'Invalid bill id' });
 
-  const { error, data } = validateBill(req.body);
+  const { error, data } = validateBill(req.body, { requireBillNo: false });
   if (error) return res.status(400).json({ detail: error });
 
-  const existing = await dbGet('SELECT id, delivery_date, delivery_alert_accepted, delivery_remind_on, tracking_code FROM bills WHERE id = ?', [id]);
+  const existing = await dbGet(
+    'SELECT id, billNo, delivery_date, delivery_alert_accepted, delivery_remind_on, tracking_code FROM bills WHERE id = ?',
+    [id]
+  );
   if (!existing) return res.status(404).json({ detail: 'Bill not found' });
+
+  // Only Owner can edit Bill No; for everyone else keep the existing Bill No
+  const finalBillNo = req.user.role === 'owner' && data.billNo ? data.billNo : existing.billNo;
+  data.billNo = finalBillNo;
 
   const dateChanged = (existing.delivery_date || '') !== data.delivery_date;
   const alertAccepted = dateChanged ? 0 : Number(existing.delivery_alert_accepted || 0);
@@ -1555,11 +1572,11 @@ app.put('/api/bills/:id', requireAuth, ah(async (req, res) => {
 
   await dbRun(
     'UPDATE bills SET name = ?, phone = ?, billNo = ?, item = ?, delivery_date = ?, delivery_alert_accepted = ?, delivery_remind_on = ?, measurements = ?, amount = ?, down = ?, pending = ?, tracking_code = ? WHERE id = ?',
-    [data.name, data.phone, data.billNo, data.item, data.delivery_date, alertAccepted, remindOn, data.measurements, data.amount, data.down, data.pending, trackingCode, id]
+    [data.name, data.phone, finalBillNo, data.item, data.delivery_date, alertAccepted, remindOn, data.measurements, data.amount, data.down, data.pending, trackingCode, id]
   );
   await logWorkActivity({
     billId: id,
-    billNo: data.billNo,
+    billNo: finalBillNo,
     customerName: data.name,
     eventType: 'bill_updated',
     actorId: req.user.user_id,
